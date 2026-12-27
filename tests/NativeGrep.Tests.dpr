@@ -1,10 +1,10 @@
-﻿program NativeGrepTests;
+program NativeGrepTests;
 
 {$APPTYPE CONSOLE}
 
 uses
   System.SysUtils, System.Classes, System.Generics.Collections, System.IOUtils,
-  NativeGrep.Types, NativeGrep.Api, NativeGrep.Paths, NativeGrep.Context, NativeGrep.Sort, NativeGrep.UnicodeTables, NativeGrep.Replace.Tests, NativeGrep.Replace.StressTests, NativeGrep.FileMonitor.Tests, NativeGrep.Filters.Tests, NativeGrep.ResultView.Tests;
+  NativeGrep.Types, NativeGrep.Api, NativeGrep.Paths, NativeGrep.Context, NativeGrep.Sort, NativeGrep.UnicodeTables, NativeGrep.Replace.Tests, NativeGrep.Replace.StressTests, NativeGrep.FileMonitor.Tests, NativeGrep.Filters.Tests, NativeGrep.ResultView.Tests, NativeGrep.PathFilters.Tests, NativeGrep.Presets.Tests, NativeGrep.Mixed.Tests;
 
 type
   TCollectSink = class(TInterfacedObject, IGrepResultSink)
@@ -1719,6 +1719,8 @@ begin
       RelativeGlobTest(Dir);
       RunFileFilterTests(Dir);
       RunResultViewTests;
+      RunPathFilterTests(Dir);
+      RunPresetTests(Dir);
       WindowsPathTest;
       ContextReadTest(Dir);
       UnicodeNormalizationTest(Dir);
@@ -1734,6 +1736,11 @@ begin
       RunReplaceTests(Dir);
       RunReplaceStressTests(Dir);
       RunFileMonitorTests(Dir);
+      if FindCmdLineSwitch('mixed', True) then
+      begin
+        RunMixedOracleTests;
+        RunMixedCorpusTests(GetEnvironmentVariable('NATIVEGREP_TEST_CORPUS'));
+      end;
       Writeln('NativeGrep tests: PASS');
     finally
       TDirectory.Delete(Dir, True);

@@ -4,7 +4,7 @@ interface
 
 uses
   Winapi.Windows, System.SysUtils, System.Classes, System.SyncObjs,
-  System.Generics.Collections, System.Types, Vcl.Graphics, Vcl.Forms, Vcl.Controls,
+  System.Generics.Collections, System.Types, System.IniFiles, Vcl.Graphics, Vcl.Forms, Vcl.Controls,
   Vcl.ExtCtrls, Vcl.ComCtrls, Vcl.StdCtrls, Vcl.Dialogs, Vcl.FileCtrl,
   NimbusForms.Controls.TabControl, NimbusForms.Controls.SplitContainer,
   NimbusForms.Controls.VirtualList, NimbusForms.Controls.TextBox,
@@ -83,6 +83,23 @@ type
     RunTab: TTabSheet;
     OptionsTab: TTabSheet;
     FiltersTab: TTabSheet;
+    FilterScroll: TScrollBox;
+    FFileNameRegex: TThemedTextBox;
+    FExcludeDirRegex: TThemedTextBox;
+    FileNameRegexLabel: TThemedLabel;
+    ExcludeDirRegexLabel: TThemedLabel;
+    PathRegexInfo: TThemedLabel;
+    FExpandRegexCheck: TThemedCheckBox;
+    ReplacementModeInfo: TThemedLabel;
+    PresetsTab: TTabSheet;
+    PresetsSurface: TThemedPanel;
+    PresetsTitle: TThemedLabel;
+    PresetsInfo: TThemedLabel;
+    FSearchPreset: TThemedComboBox;
+    FPresetFolderCheck: TThemedCheckBox;
+    LoadPresetButton: TThemedButton;
+    SavePresetButton: TThemedButton;
+    DeletePresetButton: TThemedButton;
     FiltersInfo: TThemedLabel;
     SizeFilterLabel: TThemedLabel;
     SizeToLabel: TThemedLabel;
@@ -145,6 +162,8 @@ type
     FResultFilter: TThemedTextBox;
     FGroupingCombo: TThemedComboBox;
     GroupingLabel: TThemedLabel;
+    CollapseGroupsButton: TThemedButton;
+    ExpandGroupsButton: TThemedButton;
     FList: TThemedVirtualList;
     ViewerHeader: TThemedPanel;
     ViewerHeaderLabel: TThemedLabel;
@@ -215,6 +234,19 @@ type
     FMenuDirectory: TMenuItem;
     FMenuPath: TMenuItem;
     FMenuProperties: TMenuItem;
+    FMenuCopyAllPaths: TMenuItem;
+    FMenuCopyAllNames: TMenuItem;
+    FMenuCopyFilteredPaths: TMenuItem;
+    FMenuCopyFilteredNames: TMenuItem;
+    FMenuCopySelectedPaths: TMenuItem;
+    FMenuCopySelectedNames: TMenuItem;
+    FListContextPath: string;
+    FListContextSource: Integer;
+    FListContextMatch: TGrepMatch;
+    FListContextHasMatch: Boolean;
+    FListContextIsFolder: Boolean;
+    FShownFileCount: Integer;
+    FShownMatchCount: Integer;
     FResults: TList<TGrepMatch>;
     FResultExcerpts: TList<string>;
     FResultView: TGrepResultView;
@@ -235,6 +267,9 @@ type
     FScanning: Boolean;
     FDisplayedErrors: Integer;
     procedure InitializeWorkbench;
+    procedure LoadPresetClick(Sender: TObject);
+    procedure SavePresetClick(Sender: TObject);
+    procedure DeletePresetClick(Sender: TObject);
     procedure StartReplace(SelectedOnly: Boolean);
     procedure ReplaceTimerTick;
     procedure MonitorTimerTick;
@@ -250,6 +285,11 @@ type
     procedure RebuildResultView;
     procedure GetGroupText(Sender: TObject; ARowIndex: Integer;
       const AItem: TThemedVirtualListItemData; var AText: string);
+    procedure GetGroupKey(Sender: TObject; ARowIndex: Integer;
+      const AItem: TThemedVirtualListItemData; var AText: string);
+    procedure CollapseGroupsClick(Sender: TObject);
+    procedure ExpandGroupsClick(Sender: TObject);
+    procedure GroupExpandedChanged(Sender: TObject; const AGroupKey: string; AExpanded: Boolean);
     procedure GetItem(Sender: TObject; AIndex: Integer; var AItem: TThemedVirtualListItemData);
     procedure GetCellText(Sender: TObject; ARowIndex: Integer;
       AColumn: TThemedVirtualListColumn; var AText: string);
@@ -266,7 +306,14 @@ type
     procedure LogMenuClick(Sender: TObject);
     procedure ListMenuPopup(Sender: TObject);
     procedure ListMenuClick(Sender: TObject);
-    function SelectedSourcePath: string;
+    procedure ResultsContextPopup(Sender: TObject; MousePos: TPoint; var Handled: Boolean);
+    procedure ResultsKeyUp(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure ResultsMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+    procedure CaptureListContext(Row: Integer; const GroupKey: string);
+    function SelectedResultRows: TArray<Integer>;
+    procedure CopyFileList(Scope: TGrepResultFileScope; NamesOnly: Boolean);
+    procedure UpdateResultSummary(VisibilityChanged: Boolean = False);
+    function ContextSourcePath: string;
     procedure ViewerTabChanged(Sender: TObject);
     procedure ViewerTabShown(Sender: TObject);
     procedure LoadViewerMatch(ATab: TTabSheet);
@@ -283,6 +330,10 @@ type
     procedure WriteSettings;
     function SettingsPath: string;
     function BuildRequest: TGrepRequest;
+    procedure ReadSearchState(Ini: TCustomIniFile; IncludeFolder: Boolean);
+    procedure WriteSearchState(Ini: TCustomIniFile; IncludeFolder: Boolean);
+    procedure RefreshPresets(const Selected: string = '');
+    function PresetsPath: string;
   end;
 
 var
@@ -293,11 +344,12 @@ implementation
 {$R *.dfm}
 
 uses
-  System.IOUtils, System.IniFiles, System.Math, System.UITypes, System.Generics.Defaults, Winapi.ShellAPI,
+  System.IOUtils, System.Math, System.UITypes, System.Generics.Defaults, Winapi.ShellAPI,
   Vcl.Clipbrd, NimbusForms.Rendering.CodeEditor.DLL,
   NimbusForms.Controls.LogViewer.View,
   NimbusForms.Theming.Manager, NimbusForms.Theming.Presets, NimbusForms.Theming.Types,
-  NativeGrep.Engine, NativeGrep.Filters, NativeGrep.Context;
+  NativeGrep.Engine, NativeGrep.Filters, NativeGrep.Context, NativeGrep.PathFilters,
+  NativeGrep.ReplacementTemplate, NativeGrep.Presets;
 
 type
   TNativeGrepLogViewMenuAccess = class(TCustomNimbusLogView)
@@ -543,12 +595,14 @@ begin
   MainTabs.SetTabClosable(RunTab, False);
   MainTabs.SetTabClosable(OptionsTab, False);
   MainTabs.SetTabClosable(FiltersTab, False);
+  MainTabs.SetTabClosable(PresetsTab, False);
   MainTabs.ActivePage := RunTab;
   FTimer := TTimer.Create(Self);
   FTimer.Interval := 80;
   FTimer.OnTimer := TimerTick;
   FFolderEdit.Text := TPath.GetDocumentsPath;
   ReadSettings;
+  RefreshPresets;
   if FThemeCombo.ItemIndex < 0 then
     FThemeCombo.ItemIndex := FThemeCombo.Items.IndexOf('Dark Visual Studio');
   ThemeChanged(FThemeCombo);
@@ -582,6 +636,9 @@ procedure TfrmNativeGrep.InitializeWorkbench;
 var
   LName: string;
 begin
+  LoadPresetButton.OnClick := LoadPresetClick;
+  SavePresetButton.OnClick := SavePresetClick;
+  DeletePresetButton.OnClick := DeletePresetClick;
   for LName in TThemePresets.GetNames do
     FThemeCombo.Items.Add(LName);
   FThemeCombo.OnChange := ThemeChanged;
@@ -593,11 +650,19 @@ begin
   FHexTab.OnShow := ViewerTabShown;
   FList.OnGetItem := GetItem;
   FList.OnGetGroupText := GetGroupText;
+  FList.OnGetGroupKey := GetGroupKey;
+  FList.OnGroupExpandedChanged := GroupExpandedChanged;
+  FList.AllowGroupCollapse := True;
+  CollapseGroupsButton.OnClick := CollapseGroupsClick;
+  ExpandGroupsButton.OnClick := ExpandGroupsClick;
   FResultFilter.OnChange := ResultFilterChanged;
   FGroupingCombo.OnChange := GroupingChanged;
   FList.OnGetCellText := GetCellText;
   FList.OnRenderRowDetails := RenderDetails;
   FList.OnSelectionChanged := SelectionChanged;
+  FList.OnContextPopup := ResultsContextPopup;
+  FList.OnKeyUp := ResultsKeyUp;
+  FList.OnMouseUp := ResultsMouseUp;
   FList.OnItemDoubleClick := ItemDoubleClick;
   FFolderEdit.OnChange := SearchInputChanged;
   FPatternEdit.OnChange := SearchInputChanged;
@@ -619,6 +684,8 @@ begin
   FAccessedFrom.OnChange := SearchInputChanged;
   FAccessedTo.OnChange := SearchInputChanged;
   FExcludeEdit.OnChange := SearchInputChanged;
+  FFileNameRegex.OnChange := SearchInputChanged;
+  FExcludeDirRegex.OnChange := SearchInputChanged;
   UpdateFilterControls;
   UpdateReplaceActions;
 end;
@@ -684,7 +751,7 @@ begin
   Result.Query.RegexAllowInvalidUtf8 := FInvalidUtfCheck.Checked;
   Result.Options.Recursive := FRecursiveCheck.Checked;
   Result.Options.IncludeHidden := FHiddenCheck.Checked;
-  Result.Options.Roots := TArray<string>.Create(Trim(FFolderEdit.Text));
+  Result.Options.Roots := TArray<string>.Create(ExpandFileName(Trim(FFolderEdit.Text)));
   Result.Options.MaxWorkers := StrToIntDef(FWorkerCombo.Text, 0);
   Result.Options.BinaryPolicy := gbAuto;
   Result.Options.TextPositions := gtpAuto;
@@ -726,6 +793,8 @@ begin
   FReplaceEdit.Enabled := not FScanning;
   FInvalidUtfCheck.Enabled := not FScanning;
   FHiddenCheck.Enabled := not FScanning;
+  FExpandRegexCheck.Enabled := not FScanning and FRegexToggle.Checked;
+  PresetsSurface.Enabled := not FScanning;
   UpdateReplaceActions;
 end;
 
@@ -756,7 +825,7 @@ begin
   try
     LRequest := BuildRequest;
   except
-    on E: EArgumentException do
+    on E: Exception do
     begin
       MainTabs.ActivePage := FiltersTab;
       MessageDlg('Invalid file filter: ' + E.Message, mtWarning, [mbOK], 0);
@@ -772,6 +841,7 @@ begin
   FResultFilter.Text := '';
   FResultViewDirty := False;
   FList.ItemCount := 0;
+  FList.ResetGroupState;
   FList.RefreshData;
   FOutput.Clear;
   FPreviewFile := '';
@@ -784,10 +854,11 @@ begin
   FPreview.Text := 'Select a result to view the source file.';
   FDisplayedErrors := 0;
   FResultCount.Caption := '0 matches';
+  GroupExpandedChanged(Self, '', True);
   FPreviewTitle.Caption := 'Select a match';
   UpdateReplaceActions;
   try
-    FFileMonitor.Start(Trim(FFolderEdit.Text), FRecursiveCheck.Checked);
+    FFileMonitor.Start(ExpandFileName(Trim(FFolderEdit.Text)), FRecursiveCheck.Checked);
   except
     on E: Exception do
     begin
@@ -838,6 +909,7 @@ var
   I: Integer;
   LActive: Boolean;
 begin
+  FExpandRegexCheck.Enabled := not FScanning and FRegexToggle.Checked;
   for I := 0 to FilterSurface.ControlCount - 1 do
     if (FilterSurface.Controls[I] <> FFiltersEnabled) and
       (FilterSurface.Controls[I] <> ClearFiltersButton) then
@@ -848,7 +920,8 @@ begin
     (Trim(FCreatedFrom.Text) <> '') or (Trim(FCreatedTo.Text) <> '') or
     (Trim(FModifiedFrom.Text) <> '') or (Trim(FModifiedTo.Text) <> '') or
     (Trim(FAccessedFrom.Text) <> '') or (Trim(FAccessedTo.Text) <> '') or
-    (Trim(FExcludeEdit.Text) <> ''));
+    (Trim(FExcludeEdit.Text) <> '') or (FFileNameRegex.Text <> '') or
+    (FExcludeDirRegex.Text <> ''));
   if LActive then FiltersTab.Caption := 'File filters (active)'
   else FiltersTab.Caption := 'File filters';
 end;
@@ -860,8 +933,11 @@ var
   LExpression: string;
   LItems: TStringList;
   I: Integer;
+  Paths: TGrepPathFilters;
 begin
   if not FFiltersEnabled.Checked then Exit;
+  Options.FileNameRegex := FFileNameRegex.Text;
+  Options.ExcludeDirectoryRegex := FExcludeDirRegex.Text;
   if FSizeMode.ItemIndex > 0 then
   begin
     if FSizeMode.ItemIndex = 6 then LExpression := FSizeFirst.Text + '..' + FSizeSecond.Text
@@ -886,6 +962,8 @@ begin
     LItems.Free;
   end;
   TGrepFileFilters.Validate(Options);
+  Paths := TGrepPathFilters.Create(Options);
+  Paths.Free;
 end;
 
 procedure TfrmNativeGrep.ApplyTimePresetClick(Sender: TObject);
@@ -920,6 +998,8 @@ begin
   FAccessedFrom.Text := '';
   FAccessedTo.Text := '';
   FExcludeEdit.Text := '';
+  FFileNameRegex.Text := '';
+  FExcludeDirRegex.Text := '';
   FFiltersEnabled.Checked := True;
   SearchInputChanged(Sender);
 end;
@@ -951,7 +1031,7 @@ var
   LEnabled: Boolean;
 begin
   if (FReplaceAllButton = nil) or (FReplaceSelectedButton = nil) then Exit;
-  LEnabled := FReplaceReady and not FScanning and (FResultView <> nil) and (FResultView.Count > 0);
+  LEnabled := FReplaceReady and not FScanning and (FResultView <> nil) and (FList.VisibleItemCount > 0);
   FReplaceAllButton.Enabled := LEnabled;
   FReplaceSelectedButton.Enabled := LEnabled and (FList <> nil) and (FList.SelectedCount > 0);
 end;
@@ -977,6 +1057,8 @@ var
   LIndices: TThemedVirtualListIndexArray;
   LPaths: TDictionary<string, Boolean>;
   LConflict: string;
+  LMode: TGrepReplacementMode;
+  LTemplate: TGrepReplacementTemplate;
 begin
   if FScanning or not FReplaceReady or (FResults.Count = 0) then Exit;
   if FResultViewDirty then RebuildResultView;
@@ -994,9 +1076,15 @@ begin
   end
   else
   begin
-    SetLength(LMatches, FResultView.Count);
+    SetLength(LMatches, FList.VisibleItemCount);
+    LCount := 0;
     for I := 0 to FResultView.Count - 1 do
-      LMatches[I] := FResults[FResultView.SourceIndex(I)];
+      if FList.IsItemVisible(I) then
+      begin
+        LMatches[LCount] := FResults[FResultView.SourceIndex(I)];
+        Inc(LCount);
+      end;
+    SetLength(LMatches, LCount);
   end;
   if Length(LMatches) = 0 then Exit;
   LPaths := TDictionary<string, Boolean>.Create(TIStringComparer.Ordinal);
@@ -1024,6 +1112,21 @@ begin
   end;
   LCount := Length(LMatches);
   LReplacement := FReplaceEdit.Text;
+  LMode := grmLiteral;
+  if FExpandRegexCheck.Checked and (FSearchRequest.Query.Mode = gmRegexText) then
+  begin
+    try
+      LTemplate := TGrepReplacementTemplate.Create(FSearchRequest.Query, LReplacement);
+      LTemplate.Free;
+      LMode := grmRegexCaptures;
+    except
+      on E: Exception do
+      begin
+        MessageDlg('Invalid replacement template: ' + E.Message, mtWarning, [mbOK], 0);
+        Exit;
+      end;
+    end;
+  end;
   if SelectedOnly then
   begin
     if LCount = 1 then LPrompt := 'Replace the selected match?'
@@ -1037,7 +1140,9 @@ begin
   if LReplacement = '' then
     LPrompt := LPrompt + sLineBreak + 'Replacement is empty: matching text will be deleted.';
   if FSearchRequest.Query.Mode = gmRegexText then
-    LPrompt := LPrompt + sLineBreak + 'Regex replacement is literal: $1 is not expanded.';
+    if LMode = grmRegexCaptures then
+      LPrompt := LPrompt + sLineBreak + 'Capture references are expanded; $$ inserts a literal dollar.'
+    else LPrompt := LPrompt + sLineBreak + 'Replacement is literal: $1 is not expanded.';
   if MessageDlg(LPrompt, mtConfirmation, [mbYes, mbNo], 0) <> mrYes then Exit;
   LRequest := FSearchRequest;
   FReplaceReady := False;
@@ -1066,6 +1171,7 @@ begin
       LFailure := '';
       LReplacer := TGrepReplacer.Create;
       try
+        LReplacer.ReplacementMode := LMode;
         LReplacer.OnBeforeReplace := LSession.BeforeReplace;
         LReplacer.OnAfterReplace := LSession.AfterReplace;
         LReplacer.OnProgress := LSession.Progress;
@@ -1101,6 +1207,7 @@ begin
   FList.ItemCount := 0;
   FList.RefreshData;
   FResultCount.Caption := '0 matches';
+  GroupExpandedChanged(Self, '', True);
   FPreviewTitle.Caption := 'Select a match';
   FPreview.Text := 'Run a new search to refresh match offsets.';
   FReplaceReady := False;
@@ -1308,8 +1415,8 @@ begin
     if Trim(FResultFilter.Text) = '' then
       FList.EmptyText := 'No results - Enter a pattern and press F5'
     else FList.EmptyText := 'No matching results - Clear the result filter to show all hits';
-    FResultCount.Caption := Format('%d / %d matches', [FResultView.Count, FResults.Count]);
-    FList.RefreshData;
+    GroupExpandedChanged(Self, '', True);
+    FList.Invalidate;
     FResultViewDirty := False;
     FResultViewTick := GetTickCount64;
   finally
@@ -1327,22 +1434,100 @@ begin
   AText := FResultView.GroupText(ARowIndex);
 end;
 
+procedure TfrmNativeGrep.GetGroupKey(Sender: TObject; ARowIndex: Integer;
+  const AItem: TThemedVirtualListItemData; var AText: string);
+begin
+  AText := FResultView.GroupKey(ARowIndex);
+end;
+
+procedure TfrmNativeGrep.CollapseGroupsClick(Sender: TObject);
+begin FList.CollapseAllGroups; end;
+
+procedure TfrmNativeGrep.ExpandGroupsClick(Sender: TObject);
+begin FList.ExpandAllGroups; end;
+
+procedure TfrmNativeGrep.GroupExpandedChanged(Sender: TObject; const AGroupKey: string; AExpanded: Boolean);
+begin
+  UpdateResultSummary(True);
+  CollapseGroupsButton.Enabled := FList.ShowGroupHeaders and (FResultView.Count > 0);
+  ExpandGroupsButton.Enabled := CollapseGroupsButton.Enabled;
+  UpdateReplaceActions;
+end;
+
+function TfrmNativeGrep.SelectedResultRows: TArray<Integer>;
+var
+  Selected: TThemedVirtualListIndexArray;
+  I, Source, Row: Integer;
+begin
+  Selected := FList.SelectedIndices;
+  SetLength(Result, Length(Selected));
+  for I := 0 to High(Selected) do Result[I] := Selected[I];
+  // A focused file header is a file selection, even with its match rows collapsed.
+  if Pos(IntToStr(Ord(grgFile)) + ':', FList.FocusedGroupKey) = 1 then
+  begin
+    Source := FResultView.FirstSourceForGroup(FList.FocusedGroupKey);
+    Row := FResultView.RowIndex(Source);
+    if Row >= 0 then
+    begin
+      SetLength(Result, Length(Result) + 1);
+      Result[High(Result)] := Row;
+    end;
+  end;
+end;
+
+procedure TfrmNativeGrep.UpdateResultSummary(VisibilityChanged: Boolean);
+var
+  Rows: TArray<Integer>;
+  I, Count: Integer;
+begin
+  if (FResultView = nil) or (FResults = nil) then Exit;
+  if VisibilityChanged then
+  begin
+    SetLength(Rows, FResultView.Count);
+    Count := 0;
+    for I := 0 to FResultView.Count - 1 do
+      if FList.IsItemVisible(I) then
+      begin
+        Rows[Count] := I;
+        Inc(Count);
+      end;
+    SetLength(Rows, Count);
+    FShownFileCount := FResultView.FileCount(FResults, Rows);
+    FShownMatchCount := Count;
+  end;
+  Rows := SelectedResultRows;
+  FResultCount.Caption := Format('Total: %d files / %d matches', [FResultView.TotalFileCount, FResultView.TotalMatchCount]) +
+    sLineBreak + Format('Shown: %d files / %d matches', [FShownFileCount, FShownMatchCount]) +
+    sLineBreak + Format('Selected: %d files / %d matches', [FResultView.FileCount(FResults, Rows), FList.SelectedCount]);
+  FResultCount.Hint := Format('After result filter: %d files / %d matches. Collapsed groups remain in the result set.',
+    [FResultView.FilteredFileCount, FResultView.Count]);
+end;
+
+procedure TfrmNativeGrep.ResultsKeyUp(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin UpdateResultSummary; end;
+
+procedure TfrmNativeGrep.ResultsMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+begin UpdateResultSummary; end;
+
 procedure TfrmNativeGrep.GetItem(Sender: TObject; AIndex: Integer;
   var AItem: TThemedVirtualListItemData);
 var
   LMatch: TGrepMatch;
   LCapture: TGrepCapture;
   LDetails: TStringBuilder;
+  ViewRow: Integer;
 begin
   AItem := Default(TThemedVirtualListItemData);
   AItem.Enabled := True;
   AItem.ImageIndex := -1;
+  ViewRow := AIndex;
   AIndex := FResultView.SourceIndex(AIndex);
   if (AIndex < 0) or (AIndex >= FResults.Count) then
     Exit;
   LMatch := FResults[AIndex];
   AItem.Text := ExtractFileName(LMatch.SourcePath);
   AItem.Subtitle := LMatch.SourcePath;
+  if not FList.DetailsExpanded[ViewRow] then Exit;
   LDetails := TStringBuilder.Create;
   try
     LDetails.Append(LMatch.SourcePath).AppendLine;
@@ -1415,7 +1600,19 @@ begin
   begin
     FSelectedMatchIndex := LIndex;
     ShowMatch(FResults[LIndex]);
+  end
+  else if FSelectedMatchIndex >= 0 then
+  begin
+    FSelectedMatchIndex := -1;
+    FPreviewFile := '';
+    FHexFile := '';
+    FPreview.ClearSearchMatches;
+    FPreview.Bookmarks.Clear;
+    FPreview.Text := 'Select a visible result to view the source file.';
+    FHex.Clear;
+    FPreviewTitle.Caption := 'Select a match';
   end;
+  UpdateResultSummary;
   UpdateReplaceActions;
 end;
 
@@ -1557,6 +1754,8 @@ begin
 end;
 
 procedure TfrmNativeGrep.BuildListMenu;
+var
+  AllFiles, FilteredFiles, SelectedFiles: TMenuItem;
   function AddMenuItem(AParent: TMenuItem; const ACaption: string;
     ATag: Integer; AClick: TNotifyEvent): TMenuItem;
   begin
@@ -1584,18 +1783,78 @@ begin
   FMenuDirectory := AddMenuItem(nil, 'Copy folder', 7, ListMenuClick);
   FMenuPath := AddMenuItem(nil, 'Copy complete path', 8, ListMenuClick);
   AddMenuItem(nil, '-', 0, nil);
+  AllFiles := AddMenuItem(nil, 'Copy all result files', 0, nil);
+  FMenuCopyAllPaths := AddMenuItem(AllFiles, 'Full paths', 10, ListMenuClick);
+  FMenuCopyAllNames := AddMenuItem(AllFiles, 'File names only', 11, ListMenuClick);
+  FilteredFiles := AddMenuItem(nil, 'Copy filtered result files', 0, nil);
+  FMenuCopyFilteredPaths := AddMenuItem(FilteredFiles, 'Full paths', 12, ListMenuClick);
+  FMenuCopyFilteredNames := AddMenuItem(FilteredFiles, 'File names only', 13, ListMenuClick);
+  SelectedFiles := AddMenuItem(nil, 'Copy selected files', 0, nil);
+  FMenuCopySelectedPaths := AddMenuItem(SelectedFiles, 'Full paths', 14, ListMenuClick);
+  FMenuCopySelectedNames := AddMenuItem(SelectedFiles, 'File names only', 15, ListMenuClick);
+  AddMenuItem(nil, '-', 0, nil);
   FMenuProperties := AddMenuItem(nil, 'File properties', 9, ListMenuClick);
   FList.PopupMenu := FListMenu;
 end;
 
-function TfrmNativeGrep.SelectedSourcePath: string;
+procedure TfrmNativeGrep.CaptureListContext(Row: Integer; const GroupKey: string);
 var
-  LIndex: Integer;
+  Source: Integer;
 begin
-  Result := '';
-  LIndex := FResultView.SourceIndex(FList.SelectedIndex);
-  if (LIndex >= 0) and (LIndex < FResults.Count) then
-    Result := FResults[LIndex].SourcePath;
+  FListContextPath := '';
+  FListContextSource := -1;
+  FListContextMatch := Default(TGrepMatch);
+  FListContextHasMatch := False;
+  FListContextIsFolder := False;
+  if GroupKey <> '' then Source := FResultView.FirstSourceForGroup(GroupKey)
+  else Source := FResultView.SourceIndex(Row);
+  if (Source < 0) or (Source >= FResults.Count) then Exit;
+  FListContextSource := Source;
+  FListContextMatch := FResults[Source];
+  FListContextIsFolder := (GroupKey <> '') and (Pos(IntToStr(Ord(grgFolder)) + ':', GroupKey) = 1);
+  FListContextPath := ExpandFileName(FListContextMatch.SourcePath);
+  if FListContextIsFolder then FListContextPath := ExtractFilePath(FListContextPath)
+  else FListContextHasMatch := True;
+end;
+
+procedure TfrmNativeGrep.ResultsContextPopup(Sender: TObject; MousePos: TPoint; var Handled: Boolean);
+var
+  Key: string;
+  Row: Integer;
+begin
+  Handled := False;
+  if (MousePos.X < 0) or (MousePos.Y < 0) then
+  begin
+    Key := FList.FocusedGroupKey;
+    Row := FList.SelectedIndex;
+  end
+  else
+  begin
+    Key := FList.GroupKeyAtPos(MousePos);
+    Row := FList.ItemAtPos(MousePos);
+  end;
+  CaptureListContext(Row, Key);
+  UpdateResultSummary;
+end;
+
+function TfrmNativeGrep.ContextSourcePath: string;
+begin
+  Result := FListContextPath;
+end;
+
+procedure TfrmNativeGrep.CopyFileList(Scope: TGrepResultFileScope; NamesOnly: Boolean);
+var
+  Rows: TArray<Integer>;
+  Files: TArray<string>;
+  I: Integer;
+begin
+  Rows := nil;
+  if Scope = grfsRows then Rows := SelectedResultRows;
+  Files := FResultView.FilePaths(FResults, Scope, Rows);
+  if Length(Files) = 0 then Exit;
+  if NamesOnly then
+    for I := 0 to High(Files) do Files[I] := ExtractFileName(Files[I]);
+  Clipboard.AsText := string.Join(sLineBreak, Files);
 end;
 
 procedure TfrmNativeGrep.ListMenuPopup(Sender: TObject);
@@ -1603,17 +1862,35 @@ var
   LPath: string;
   LAvailable: Boolean;
 begin
-  LPath := SelectedSourcePath;
-  LAvailable := (LPath <> '') and FileExists(LPath);
+  LPath := ContextSourcePath;
+  LAvailable := (LPath <> '') and (FileExists(LPath) or (FListContextIsFolder and DirectoryExists(LPath)));
   FMenuOpenExternal.Enabled := LAvailable;
-  FMenuView.Enabled := LAvailable;
-  FMenuCode.Enabled := LAvailable;
-  FMenuHex.Enabled := LAvailable;
+  FMenuView.Enabled := LAvailable and FListContextHasMatch;
+  FMenuCode.Enabled := FMenuView.Enabled;
+  FMenuHex.Enabled := FMenuView.Enabled;
   FMenuFolder.Enabled := LPath <> '';
   FMenuName.Enabled := LPath <> '';
   FMenuDirectory.Enabled := LPath <> '';
   FMenuPath.Enabled := LPath <> '';
   FMenuProperties.Enabled := LAvailable;
+  if FListContextIsFolder then
+  begin
+    FMenuOpenExternal.Caption := 'Open folder (external)';
+    FMenuFolder.Caption := 'Open folder';
+    FMenuName.Caption := 'Copy folder name';
+  end
+  else
+  begin
+    FMenuOpenExternal.Caption := 'Open file (external)';
+    FMenuFolder.Caption := 'Open containing folder';
+    FMenuName.Caption := 'Copy filename';
+  end;
+  FMenuCopyAllPaths.Enabled := FResults.Count > 0;
+  FMenuCopyAllNames.Enabled := FMenuCopyAllPaths.Enabled;
+  FMenuCopyFilteredPaths.Enabled := FResultView.Count > 0;
+  FMenuCopyFilteredNames.Enabled := FMenuCopyFilteredPaths.Enabled;
+  FMenuCopySelectedPaths.Enabled := Length(SelectedResultRows) > 0;
+  FMenuCopySelectedNames.Enabled := FMenuCopySelectedPaths.Enabled;
 end;
 
 procedure TfrmNativeGrep.ListMenuClick(Sender: TObject);
@@ -1621,37 +1898,54 @@ var
   LPath: string;
   LFolder: string;
   LInfo: TShellExecuteInfo;
-  LIndex: Integer;
   LTag: Integer;
+  LName: string;
 begin
-  LPath := SelectedSourcePath;
+  LTag := TMenuItem(Sender).Tag;
+  case LTag of
+    10, 11: begin CopyFileList(grfsAll, LTag = 11); Exit; end;
+    12, 13: begin CopyFileList(grfsFiltered, LTag = 13); Exit; end;
+    14, 15: begin CopyFileList(grfsRows, LTag = 15); Exit; end;
+  end;
+  LPath := ContextSourcePath;
   if LPath = '' then
     Exit;
-  LTag := TMenuItem(Sender).Tag;
-  LFolder := ExcludeTrailingPathDelimiter(ExtractFilePath(LPath));
+  if FListContextIsFolder then LFolder := LPath
+  else LFolder := ExtractFilePath(LPath);
   try
     case LTag of
       1:
-        if FileExists(LPath) and (ShellExecute(Handle, 'open', PChar(LPath),
+        if (ShellExecute(Handle, 'open', PChar(LPath),
           nil, nil, SW_SHOWNORMAL) <= 32) then
           RaiseLastOSError;
       2, 3, 4:
         begin
-          if not FileExists(LPath) then
+          if not FListContextHasMatch or not FileExists(LPath) then
             raise EFileNotFoundException.Create('File not found: ' + LPath);
+          FSelectedMatchIndex := -1;
+          if (FListContextSource >= 0) and (FListContextSource < FResults.Count) and
+            SameText(FResults[FListContextSource].SourcePath, FListContextMatch.SourcePath) then
+            FSelectedMatchIndex := FListContextSource;
           if LTag = 3 then
             FViewerTabs.ActivePage := FCodeTab
           else if LTag = 4 then
             FViewerTabs.ActivePage := FHexTab;
-          LIndex := FResultView.SourceIndex(FList.SelectedIndex);
-          if (LIndex >= 0) and (LIndex < FResults.Count) then
-            ShowMatch(FResults[LIndex]);
+          ShowMatch(FListContextMatch);
         end;
       5:
-        if ShellExecute(Handle, 'open', 'explorer.exe',
-          PChar('/select,"' + LPath + '"'), nil, SW_SHOWNORMAL) <= 32 then
-          RaiseLastOSError;
-      6: Clipboard.AsText := ExtractFileName(LPath);
+        if FListContextIsFolder then
+        begin
+          if ShellExecute(Handle, 'open', PChar(LPath), nil, nil, SW_SHOWNORMAL) <= 32 then RaiseLastOSError;
+        end
+        else if ShellExecute(Handle, 'open', 'explorer.exe',
+          PChar('/select,"' + LPath + '"'), nil, SW_SHOWNORMAL) <= 32 then RaiseLastOSError;
+      6:
+        begin
+          if FListContextIsFolder then LName := ExtractFileName(ExcludeTrailingPathDelimiter(LPath))
+          else LName := ExtractFileName(LPath);
+          if LName = '' then LName := LPath;
+          Clipboard.AsText := LName;
+        end;
       7: Clipboard.AsText := LFolder;
       8: Clipboard.AsText := LPath;
       9:
@@ -1956,6 +2250,219 @@ begin
   Result := TPath.Combine(LRoot, 'GUI.ini');
 end;
 
+function TfrmNativeGrep.PresetsPath: string;
+begin
+  Result := TPath.Combine(ExtractFilePath(SettingsPath), 'SearchPresets.json');
+end;
+
+procedure TfrmNativeGrep.RefreshPresets(const Selected: string);
+var
+  Store: TGrepPresetStore;
+  Name: string;
+begin
+  FSearchPreset.Items.Clear;
+  Store := TGrepPresetStore.Create(PresetsPath);
+  try
+    try
+      for Name in Store.Names do FSearchPreset.Items.Add(Name);
+      FSearchPreset.ItemIndex := FSearchPreset.Items.IndexOf(Selected);
+      if (FSearchPreset.ItemIndex < 0) and (FSearchPreset.Items.Count > 0) then
+        FSearchPreset.ItemIndex := 0;
+    except
+      on E: Exception do AddLog('Cannot read search presets: ' + E.Message, nllWarning);
+    end;
+  finally
+    Store.Free;
+  end;
+end;
+
+procedure TfrmNativeGrep.SavePresetClick(Sender: TObject);
+var
+  Store: TGrepPresetStore;
+  Ini: TMemIniFile;
+  Sections, Values, Settings: TStringList;
+  Name, Section: string;
+  I: Integer;
+  Overwrite: Boolean;
+begin
+  if FScanning then Exit;
+  Name := FSearchPreset.Text;
+  if not InputQuery('Save search preset', 'Preset name:', Name) then Exit;
+  Name := Trim(Name);
+  Store := TGrepPresetStore.Create(PresetsPath);
+  Ini := TMemIniFile.Create('');
+  Sections := TStringList.Create;
+  Values := TStringList.Create;
+  Settings := TStringList.Create;
+  try
+    try
+      Overwrite := False;
+      for Section in Store.Names do
+        if SameText(Section, Name) then
+        begin
+          if MessageDlg('Overwrite search preset "' + Section + '"?', mtConfirmation, [mbYes, mbNo], 0) <> mrYes then Exit;
+          Overwrite := True;
+          Break;
+        end;
+      WriteSearchState(Ini, FPresetFolderCheck.Checked);
+      Ini.ReadSections(Sections);
+      for Section in Sections do
+      begin
+        Ini.ReadSectionValues(Section, Values);
+        for I := 0 to Values.Count - 1 do
+          Settings.Add(Section + '.' + Values.Names[I] + '=' + Values.ValueFromIndex[I]);
+      end;
+      Store.Save(Name, Settings, Overwrite);
+      RefreshPresets(Name);
+      AddLog('Saved search preset: ' + Name, nllSuccess);
+    except
+      on E: Exception do MessageDlg('Cannot save preset: ' + E.Message, mtWarning, [mbOK], 0);
+    end;
+  finally
+    Settings.Free;
+    Values.Free;
+    Sections.Free;
+    Ini.Free;
+    Store.Free;
+  end;
+end;
+
+procedure TfrmNativeGrep.LoadPresetClick(Sender: TObject);
+var
+  Store: TGrepPresetStore;
+  Settings: TStringList;
+  Ini, Previous: TMemIniFile;
+  Key: string;
+  I, Dot: Integer;
+  Request: TGrepRequest;
+  Template: TGrepReplacementTemplate;
+begin
+  if FScanning or (FSearchPreset.ItemIndex < 0) then Exit;
+  Store := TGrepPresetStore.Create(PresetsPath);
+  Ini := TMemIniFile.Create('');
+  Previous := TMemIniFile.Create('');
+  try
+    WriteSearchState(Previous, True);
+    try
+      Settings := Store.Load(FSearchPreset.Text);
+      try
+        for I := 0 to Settings.Count - 1 do
+        begin
+          Key := Settings.Names[I];
+          Dot := Pos('.', Key);
+          if (Dot < 2) or (Dot = Length(Key)) then raise EArgumentException.Create('Invalid preset setting: ' + Key);
+          Ini.WriteString(Copy(Key, 1, Dot - 1), Copy(Key, Dot + 1, MaxInt), Settings.ValueFromIndex[I]);
+        end;
+      finally
+        Settings.Free;
+      end;
+      ReadSearchState(Ini, FPresetFolderCheck.Checked);
+      Request := BuildRequest;
+      if FExpandRegexCheck.Checked and (Request.Query.Mode = gmRegexText) and (Request.Query.Text <> '') then
+      begin
+        Template := TGrepReplacementTemplate.Create(Request.Query, FReplaceEdit.Text);
+        Template.Free;
+      end;
+      SearchInputChanged(Self);
+      MainTabs.ActivePage := RunTab;
+      AddLog('Loaded search preset: ' + FSearchPreset.Text);
+    except
+      on E: Exception do
+      begin
+        ReadSearchState(Previous, True);
+        MessageDlg('Cannot load preset: ' + E.Message, mtWarning, [mbOK], 0);
+      end;
+    end;
+  finally
+    Previous.Free;
+    Ini.Free;
+    Store.Free;
+  end;
+end;
+
+procedure TfrmNativeGrep.DeletePresetClick(Sender: TObject);
+var
+  Store: TGrepPresetStore;
+begin
+  if FScanning or (FSearchPreset.ItemIndex < 0) then Exit;
+  if MessageDlg('Delete search preset "' + FSearchPreset.Text + '"?', mtConfirmation, [mbYes, mbNo], 0) <> mrYes then Exit;
+  Store := TGrepPresetStore.Create(PresetsPath);
+  try
+    try
+      Store.Delete(FSearchPreset.Text);
+      RefreshPresets;
+    except
+      on E: Exception do MessageDlg('Cannot delete preset: ' + E.Message, mtWarning, [mbOK], 0);
+    end;
+  finally
+    Store.Free;
+  end;
+end;
+
+procedure TfrmNativeGrep.ReadSearchState(Ini: TCustomIniFile; IncludeFolder: Boolean);
+var
+  Index: Integer;
+begin
+  Index := FWorkerCombo.Items.IndexOf(Ini.ReadString('Search', 'Workers', 'Auto'));
+  if Index >= 0 then FWorkerCombo.ItemIndex := Index;
+  if IncludeFolder and Ini.ValueExists('Search', 'Folder') then
+    FFolderEdit.Text := Ini.ReadString('Search', 'Folder', FFolderEdit.Text);
+  FPatternEdit.Text := Ini.ReadString('Search', 'Pattern', FPatternEdit.Text);
+  FIncludeEdit.Text := Ini.ReadString('Search', 'Include', FIncludeEdit.Text);
+  FReplaceEdit.Text := Ini.ReadString('Search', 'Replacement', FReplaceEdit.Text);
+  FRegexToggle.Checked := Ini.ReadBool('Search', 'Regex', FRegexToggle.Checked);
+  FCaseToggle.Checked := Ini.ReadBool('Search', 'IgnoreCase', FCaseToggle.Checked);
+  FRecursiveCheck.Checked := Ini.ReadBool('Search', 'Recursive', FRecursiveCheck.Checked);
+  FInvalidUtfCheck.Checked := Ini.ReadBool('Search', 'InvalidUtf8', FInvalidUtfCheck.Checked);
+  FHiddenCheck.Checked := Ini.ReadBool('Search', 'Hidden', FHiddenCheck.Checked);
+  FExpandRegexCheck.Checked := Ini.ReadBool('Search', 'ExpandRegex', FExpandRegexCheck.Checked);
+  FSizeFirst.Text := Ini.ReadString('Filters', 'SizeFirst', FSizeFirst.Text);
+  FSizeSecond.Text := Ini.ReadString('Filters', 'SizeSecond', FSizeSecond.Text);
+  FCreatedFrom.Text := Ini.ReadString('Filters', 'CreatedFrom', FCreatedFrom.Text);
+  FCreatedTo.Text := Ini.ReadString('Filters', 'CreatedTo', FCreatedTo.Text);
+  FModifiedFrom.Text := Ini.ReadString('Filters', 'ModifiedFrom', FModifiedFrom.Text);
+  FModifiedTo.Text := Ini.ReadString('Filters', 'ModifiedTo', FModifiedTo.Text);
+  FAccessedFrom.Text := Ini.ReadString('Filters', 'AccessedFrom', FAccessedFrom.Text);
+  FAccessedTo.Text := Ini.ReadString('Filters', 'AccessedTo', FAccessedTo.Text);
+  FExcludeEdit.Text := Ini.ReadString('Filters', 'Exclude', FExcludeEdit.Text);
+  FFileNameRegex.Text := Ini.ReadString('Filters', 'FileNameRegex', FFileNameRegex.Text);
+  FExcludeDirRegex.Text := Ini.ReadString('Filters', 'ExcludeDirectoryRegex', FExcludeDirRegex.Text);
+  FFiltersEnabled.Checked := Ini.ReadBool('Filters', 'Enabled', FFiltersEnabled.Checked);
+  FSizeMode.ItemIndex := EnsureRange(Ini.ReadInteger('Filters', 'SizeMode', 0), 0, 6);
+  FGroupingCombo.ItemIndex := EnsureRange(Ini.ReadInteger('Results', 'Grouping', 1), 0, 2);
+  FResultViewDirty := True;
+  UpdateFilterControls;
+end;
+
+procedure TfrmNativeGrep.WriteSearchState(Ini: TCustomIniFile; IncludeFolder: Boolean);
+begin
+  if IncludeFolder then Ini.WriteString('Search', 'Folder', FFolderEdit.Text);
+  Ini.WriteString('Search', 'Workers', FWorkerCombo.Text);
+  Ini.WriteString('Search', 'Pattern', FPatternEdit.Text);
+  Ini.WriteString('Search', 'Include', FIncludeEdit.Text);
+  Ini.WriteString('Search', 'Replacement', FReplaceEdit.Text);
+  Ini.WriteBool('Search', 'Regex', FRegexToggle.Checked);
+  Ini.WriteBool('Search', 'IgnoreCase', FCaseToggle.Checked);
+  Ini.WriteBool('Search', 'Recursive', FRecursiveCheck.Checked);
+  Ini.WriteBool('Search', 'InvalidUtf8', FInvalidUtfCheck.Checked);
+  Ini.WriteBool('Search', 'Hidden', FHiddenCheck.Checked);
+  Ini.WriteBool('Search', 'ExpandRegex', FExpandRegexCheck.Checked);
+  Ini.WriteString('Filters', 'SizeFirst', FSizeFirst.Text);
+  Ini.WriteString('Filters', 'SizeSecond', FSizeSecond.Text);
+  Ini.WriteString('Filters', 'CreatedFrom', FCreatedFrom.Text);
+  Ini.WriteString('Filters', 'CreatedTo', FCreatedTo.Text);
+  Ini.WriteString('Filters', 'ModifiedFrom', FModifiedFrom.Text);
+  Ini.WriteString('Filters', 'ModifiedTo', FModifiedTo.Text);
+  Ini.WriteString('Filters', 'AccessedFrom', FAccessedFrom.Text);
+  Ini.WriteString('Filters', 'AccessedTo', FAccessedTo.Text);
+  Ini.WriteString('Filters', 'Exclude', FExcludeEdit.Text);
+  Ini.WriteString('Filters', 'FileNameRegex', FFileNameRegex.Text);
+  Ini.WriteString('Filters', 'ExcludeDirectoryRegex', FExcludeDirRegex.Text);
+  Ini.WriteBool('Filters', 'Enabled', FFiltersEnabled.Checked);
+  Ini.WriteInteger('Filters', 'SizeMode', FSizeMode.ItemIndex);
+  Ini.WriteInteger('Results', 'Grouping', FGroupingCombo.ItemIndex);
+end;
+
 procedure TfrmNativeGrep.ReadSettings;
 var
   LIni: TIniFile;
@@ -1966,31 +2473,8 @@ begin
     LIndex := FThemeCombo.Items.IndexOf(LIni.ReadString('Appearance', 'Theme', 'Dark Visual Studio'));
     if LIndex >= 0 then
       FThemeCombo.ItemIndex := LIndex;
-    LIndex := FWorkerCombo.Items.IndexOf(LIni.ReadString('Search', 'Workers', 'Auto'));
-    if LIndex >= 0 then
-      FWorkerCombo.ItemIndex := LIndex;
-    FFolderEdit.Text := LIni.ReadString('Search', 'Folder', FFolderEdit.Text);
-    FPatternEdit.Text := LIni.ReadString('Search', 'Pattern', FPatternEdit.Text);
-    FIncludeEdit.Text := LIni.ReadString('Search', 'Include', FIncludeEdit.Text);
-    FRegexToggle.Checked := LIni.ReadBool('Search', 'Regex', FRegexToggle.Checked);
-    FCaseToggle.Checked := LIni.ReadBool('Search', 'IgnoreCase', FCaseToggle.Checked);
-    FRecursiveCheck.Checked := LIni.ReadBool('Search', 'Recursive', FRecursiveCheck.Checked);
-    FInvalidUtfCheck.Checked := LIni.ReadBool('Search', 'InvalidUtf8', FInvalidUtfCheck.Checked);
-    FHiddenCheck.Checked := LIni.ReadBool('Search', 'Hidden', FHiddenCheck.Checked);
-    FGroupingCombo.ItemIndex := EnsureRange(LIni.ReadInteger('Results', 'Grouping', 1), 0, 2);
-    FResultViewDirty := True;
-    FSizeFirst.Text := LIni.ReadString('Filters', 'SizeFirst', '');
-    FSizeSecond.Text := LIni.ReadString('Filters', 'SizeSecond', '');
-    FCreatedFrom.Text := LIni.ReadString('Filters', 'CreatedFrom', '');
-    FCreatedTo.Text := LIni.ReadString('Filters', 'CreatedTo', '');
-    FModifiedFrom.Text := LIni.ReadString('Filters', 'ModifiedFrom', '');
-    FModifiedTo.Text := LIni.ReadString('Filters', 'ModifiedTo', '');
-    FAccessedFrom.Text := LIni.ReadString('Filters', 'AccessedFrom', '');
-    FAccessedTo.Text := LIni.ReadString('Filters', 'AccessedTo', '');
-    FExcludeEdit.Text := LIni.ReadString('Filters', 'Exclude', '');
-    FSizeMode.ItemIndex := EnsureRange(LIni.ReadInteger('Filters', 'SizeMode', 0), 0, 6);
-    FFiltersEnabled.Checked := LIni.ReadBool('Filters', 'Enabled', True);
-    UpdateFilterControls;
+    ReadSearchState(LIni, True);
+    FPresetFolderCheck.Checked := LIni.ReadBool('Presets', 'IncludeFolder', False);
     Width := Max(920, LIni.ReadInteger('Window', 'Width', Width));
     Height := Max(660, LIni.ReadInteger('Window', 'Height', Height));
   finally
@@ -2005,27 +2489,8 @@ begin
   LIni := TIniFile.Create(SettingsPath);
   try
     LIni.WriteString('Appearance', 'Theme', FThemeCombo.Text);
-    LIni.WriteString('Search', 'Workers', FWorkerCombo.Text);
-    LIni.WriteString('Search', 'Folder', FFolderEdit.Text);
-    LIni.WriteString('Search', 'Pattern', FPatternEdit.Text);
-    LIni.WriteString('Search', 'Include', FIncludeEdit.Text);
-    LIni.WriteBool('Search', 'Regex', FRegexToggle.Checked);
-    LIni.WriteBool('Search', 'IgnoreCase', FCaseToggle.Checked);
-    LIni.WriteBool('Search', 'Recursive', FRecursiveCheck.Checked);
-    LIni.WriteBool('Search', 'InvalidUtf8', FInvalidUtfCheck.Checked);
-    LIni.WriteBool('Search', 'Hidden', FHiddenCheck.Checked);
-    LIni.WriteInteger('Results', 'Grouping', FGroupingCombo.ItemIndex);
-    LIni.WriteString('Filters', 'SizeFirst', FSizeFirst.Text);
-    LIni.WriteString('Filters', 'SizeSecond', FSizeSecond.Text);
-    LIni.WriteString('Filters', 'CreatedFrom', FCreatedFrom.Text);
-    LIni.WriteString('Filters', 'CreatedTo', FCreatedTo.Text);
-    LIni.WriteString('Filters', 'ModifiedFrom', FModifiedFrom.Text);
-    LIni.WriteString('Filters', 'ModifiedTo', FModifiedTo.Text);
-    LIni.WriteString('Filters', 'AccessedFrom', FAccessedFrom.Text);
-    LIni.WriteString('Filters', 'AccessedTo', FAccessedTo.Text);
-    LIni.WriteString('Filters', 'Exclude', FExcludeEdit.Text);
-    LIni.WriteInteger('Filters', 'SizeMode', FSizeMode.ItemIndex);
-    LIni.WriteBool('Filters', 'Enabled', FFiltersEnabled.Checked);
+    WriteSearchState(LIni, True);
+    LIni.WriteBool('Presets', 'IncludeFolder', FPresetFolderCheck.Checked);
     if WindowState = wsNormal then
     begin
       LIni.WriteInteger('Window', 'Width', Width);
@@ -2040,6 +2505,6 @@ initialization
   RegisterClasses([TThemedButton, TThemedCheckBox, TThemedCodeEditor,
     TThemedComboBox, TThemedHexEditor, TThemedLabel,
     TThemedLogViewer, TThemedPanel, TThemedSplitContainer,
-    TThemedTextBox, TThemedToggleBox, TThemedVirtualList, TThemedDatePicker]);
+    TThemedTextBox, TThemedToggleBox, TThemedVirtualList, TThemedDatePicker, TScrollBox]);
 
 end.

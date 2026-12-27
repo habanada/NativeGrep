@@ -4,9 +4,9 @@ NativeGrep adds `gmRegexText` as a separate PCRE2-8 matcher. NativePattern remai
 
 ## Installation
 
-Requires a Win64-matching `pcre2-8.dll` (PCRE2 10.x, Unicode support enabled). For security, the DLL is loaded only via a fully qualified path from the **calling EXE's directory**. For `npgrep.exe`, place the DLL next to `npgrep.exe`; when embedding NativeGrep as a library, place it next to the host application's EXE. The library deliberately ships no third-party DLL binary. Observe the license terms of the PCRE2 distribution used. Literal/multi/fuzzy/hex search need no PCRE2 DLL.
+Requires a Win64-matching `pcre2-8.dll` (PCRE2 10.x, Unicode support enabled). For security, the DLL is loaded only via a fully qualified path from the **calling EXE's directory**. For `npgrep.exe`, place the DLL next to `npgrep.exe`; when embedding NativeGrep as a library, place it next to the host application's EXE. The library deliberately ships no third-party DLL binary. Observe the license terms of the PCRE2 distribution used. Literal/multi/fuzzy/hex search need no PCRE2 DLL unless file/directory regex filters are configured.
 
-For the GUI, place the DLL beside `NativeGrep.GUI.exe`; Regex in the search header controls whether it is used. Regex-based replacement also needs PCRE2 to validate matches. With Regex disabled, literal GUI searches need no PCRE2 DLL.
+For the GUI, place the DLL beside `NativeGrep.GUI.exe`; Regex in the search header enables content regex matching. File/directory regex filters also use this DLL, independently of the content toggle. Regex-based replacement needs PCRE2 to validate matches. `TGrepReplacer.ReplacementMode` selects literal replacement or explicit [capture expansion](replace.md#regex-capture-replacement).
 
 Keep a copy beside each Debug or Release EXE you run. The loader does not use the current working directory or `PATH`, and building NativeGrep does not copy the DLL. Regex tests require a copy beside `NativeGrep.Tests.exe`.
 

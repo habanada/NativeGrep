@@ -63,7 +63,8 @@ end;
 
 class function TGrepFileFilters.Active(const Options: TGrepOptions): Boolean;
 begin
-  Result := (Options.MaxFileSize <> 0) or
+  Result := (Options.MaxFileSize <> 0) or (Options.FileNameRegex <> '') or
+    (Options.ExcludeDirectoryRegex <> '') or
     Options.FileSizeFilter.HasMinimum or Options.FileSizeFilter.HasMaximum or
     Options.CreatedTimeFilter.HasMinimum or Options.CreatedTimeFilter.HasMaximum or
     Options.ModifiedTimeFilter.HasMinimum or Options.ModifiedTimeFilter.HasMaximum or

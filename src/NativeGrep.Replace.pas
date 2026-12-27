@@ -6,6 +6,8 @@ uses
   System.SysUtils, NativeGrep.Types;
 
 type
+  TGrepReplacementMode = (grmLiteral, grmRegexCaptures);
+
   TGrepReplaceStatistics = record
     FilesTotal: Integer;
     FilesProcessed: Integer;
@@ -29,12 +31,14 @@ type
   private
     FCancelled: Integer;
     FRunning: Integer;
+    FReplacementMode: TGrepReplacementMode;
     FOnBeforeReplace: TGrepBeforeReplaceEvent;
     FOnAfterReplace: TGrepAfterReplaceEvent;
     FOnProgress: TGrepReplaceProgressEvent;
     FOnCompleted: TGrepReplaceCompletedEvent;
     FOnAllReplaced: TGrepReplaceCompletedEvent;
     FOnError: TGrepReplaceErrorEvent;
+    procedure SetReplacementMode(Value: TGrepReplacementMode);
     function IsCancelled(const Cancellation: IGrepCancellation): Boolean;
     function ExecuteInternal(const Request: TGrepRequest; const Matches: TArray<TGrepMatch>; const ReplacementText: string; const ReplacementBytes: TBytes; TextReplacement: Boolean; const Cancellation: IGrepCancellation): TGrepReplaceStatistics;
   public
@@ -42,6 +46,7 @@ type
     function ReplaceText(const Request: TGrepRequest; const Matches: TArray<TGrepMatch>; const Replacement: string; const Cancellation: IGrepCancellation = nil): TGrepReplaceStatistics;
     function ReplaceBytes(const Request: TGrepRequest; const Matches: TArray<TGrepMatch>; const Replacement: TBytes; const Cancellation: IGrepCancellation = nil): TGrepReplaceStatistics;
     property OnBeforeReplace: TGrepBeforeReplaceEvent read FOnBeforeReplace write FOnBeforeReplace;
+    property ReplacementMode: TGrepReplacementMode read FReplacementMode write SetReplacementMode;
     property OnAfterReplace: TGrepAfterReplaceEvent read FOnAfterReplace write FOnAfterReplace;
     property OnProgress: TGrepReplaceProgressEvent read FOnProgress write FOnProgress;
     property OnCompleted: TGrepReplaceCompletedEvent read FOnCompleted write FOnCompleted;
@@ -53,7 +58,7 @@ implementation
 
 uses
   System.Classes, System.Generics.Collections, System.Generics.Defaults, System.SyncObjs,
-  Winapi.Windows, NativeGrep.Engine, NativeGrep.Paths;
+  Winapi.Windows, NativeGrep.Engine, NativeGrep.Paths, NativeGrep.ReplacementTemplate;
 
 type
   TReplaceCancellation = class(TInterfacedObject, IGrepCancellation)
@@ -69,11 +74,13 @@ type
   private
     FExpected: TArray<TGrepMatch>;
     FSeen: TArray<Boolean>;
+    FValidated: TArray<TGrepMatch>;
   public
     constructor Create(const Matches: TArray<TGrepMatch>);
     procedure MatchFound(const Match: TGrepMatch);
     procedure ScanError(const SourcePath, ErrorText: string);
     procedure CheckComplete;
+    function ValidatedMatches: TArray<TGrepMatch>;
   end;
 
 function ReplaceFileAtomic(OriginalPath, TemporaryPath, BackupPath: PChar; Flags: DWORD; Exclude, Reserved: Pointer): BOOL; stdcall; external 'kernel32.dll' name 'ReplaceFileW';
@@ -107,6 +114,7 @@ constructor TReplaceValidationSink.Create(const Matches: TArray<TGrepMatch>);
 begin
   inherited Create;
   FExpected := Copy(Matches);
+  FValidated := Copy(Matches);
   SetLength(FSeen, Length(Matches));
 end;
 
@@ -127,6 +135,7 @@ begin
     if (FExpected[I].Distance = Match.Distance) and not FSeen[I] then
     begin
       FSeen[I] := True;
+      FValidated[I] := Match;
       Break;
     end;
     Inc(I);
@@ -144,6 +153,11 @@ var
 begin
   for I := 0 to High(FSeen) do
     if not FSeen[I] then raise EInvalidOpException.CreateFmt('Search result is no longer valid at byte offset %d', [FExpected[I].ByteOffset]);
+end;
+
+function TReplaceValidationSink.ValidatedMatches: TArray<TGrepMatch>;
+begin
+  Result := FValidated;
 end;
 
 function NewTemporaryPath(const Path: string): string;
@@ -221,7 +235,7 @@ begin
   Stream.Position := 0;
 end;
 
-procedure ValidateMatches(const Request: TGrepRequest; const Path: string; Stream: TStream; const Matches: TArray<TGrepMatch>; const Cancellation: IGrepCancellation);
+procedure ValidateMatches(const Request: TGrepRequest; const Path: string; Stream: TStream; var Matches: TArray<TGrepMatch>; const Cancellation: IGrepCancellation);
 var
   CheckRequest: TGrepRequest;
   Validator: TReplaceValidationSink;
@@ -231,16 +245,25 @@ begin
   CheckRequest.Options.SortResults := False;
   CheckRequest.Options.MaxResultsTotal := 0;
   CheckRequest.Options.MaxMatchesPerFile := 0;
+  // Discovery filters select files; validation searches an already opened source.
+  CheckRequest.Options.MaxFileSize := 0;
+  CheckRequest.Options.FileSizeFilter := Default(TGrepFilterRange);
+  CheckRequest.Options.CreatedTimeFilter := Default(TGrepFilterRange);
+  CheckRequest.Options.ModifiedTimeFilter := Default(TGrepFilterRange);
+  CheckRequest.Options.AccessedTimeFilter := Default(TGrepFilterRange);
+  CheckRequest.Options.FileNameRegex := '';
+  CheckRequest.Options.ExcludeDirectoryRegex := '';
   Validator := TReplaceValidationSink.Create(Matches);
   Sink := Validator;
   Stream.Position := 0;
   TNativeGrep.SearchStream(CheckRequest, Path, Stream, Sink, Cancellation);
   if Cancellation.IsCancellationRequested then raise EAbort.Create('Replace cancelled');
   Validator.CheckComplete;
+  Matches := Validator.ValidatedMatches;
   Stream.Position := 0;
 end;
 
-procedure WriteReplacementFile(Source, Target: TStream; const Matches: TArray<TGrepMatch>; const Replacement: TBytes; const Cancellation: IGrepCancellation);
+procedure WriteReplacementFile(Source, Target: TStream; const Matches: TArray<TGrepMatch>; const Replacement: TBytes; const Cancellation: IGrepCancellation; Template: TGrepReplacementTemplate);
 var
   I: Integer;
   PreviousEnd, Offset, MatchEnd: Int64;
@@ -255,14 +278,23 @@ begin
     if UInt64(Matches[I].ByteLength) > UInt64(Source.Size - Offset) then
       raise EInvalidOpException.CreateFmt('Invalid replacement length at offset %d', [Offset]);
     MatchEnd := Offset + Int64(Matches[I].ByteLength);
-    if (Offset < PreviousEnd) or ((I > 0) and (Offset = Matches[I - 1].ByteOffset)) then
+    if (Offset < PreviousEnd) or ((I > 0) and (Offset = Matches[I - 1].ByteOffset) and
+      ((Matches[I - 1].ByteLength <> 0) or (Matches[I].ByteLength = 0))) then
       raise EInvalidOpException.CreateFmt('Overlapping replacement ranges at offset %d', [Offset]);
     CopyBytes(Source, Target, Offset - PreviousEnd, Cancellation);
+    if Template <> nil then Template.WriteTo(Source, Target, Matches[I], Cancellation)
+    else if Length(Replacement) > 0 then Target.WriteBuffer(Replacement[0], Length(Replacement));
     Source.Position := MatchEnd;
-    if Length(Replacement) > 0 then Target.WriteBuffer(Replacement[0], Length(Replacement));
     PreviousEnd := MatchEnd;
   end;
   CopyBytes(Source, Target, Source.Size - PreviousEnd, Cancellation);
+end;
+
+procedure TGrepReplacer.SetReplacementMode(Value: TGrepReplacementMode);
+begin
+  if TInterlocked.CompareExchange(FRunning, 0, 0) <> 0 then
+    raise EInvalidOpException.Create('Cannot change replacement mode while replacement is running');
+  FReplacementMode := Value;
 end;
 
 procedure TGrepReplacer.Cancel;
@@ -302,12 +334,19 @@ var
   Token: IGrepCancellation;
   Skip, Stop, ContinueProcessing: Boolean;
   Completed: Boolean;
+  Template: TGrepReplacementTemplate;
 begin
   if TInterlocked.CompareExchange(FRunning, 1, 0) <> 0 then raise EInvalidOpException.Create('Replace is already running');
   TInterlocked.Exchange(FCancelled, 0);
   Result := Default(TGrepReplaceStatistics);
+  Template := nil;
   try
     try
+      if FReplacementMode = grmRegexCaptures then
+      begin
+        if not TextReplacement then raise EArgumentException.Create('Capture replacement requires ReplaceText');
+        Template := TGrepReplacementTemplate.Create(Request.Query, ReplacementText);
+      end;
       Sorted := Copy(Matches);
       TArray.Sort<TGrepMatch>(Sorted, TComparer<TGrepMatch>.Construct(
         function(const A, B: TGrepMatch): Integer
@@ -359,7 +398,9 @@ begin
           begin
             for K := 1 to High(Chosen) do
               if (Chosen[K].ByteOffset < 0) or (Chosen[K - 1].ByteOffset < 0) or
-                (Chosen[K].ByteOffset <= Chosen[K - 1].ByteOffset) or
+                ((Chosen[K].ByteOffset = Chosen[K - 1].ByteOffset) and
+                  ((Chosen[K - 1].ByteLength <> 0) or (Chosen[K].ByteLength = 0))) or
+                (Chosen[K].ByteOffset < Chosen[K - 1].ByteOffset) or
                 (UInt64(Chosen[K].ByteOffset) - UInt64(Chosen[K - 1].ByteOffset) < UInt64(Chosen[K - 1].ByteLength)) then
                 raise EInvalidOpException.CreateFmt('Overlapping replacements at byte offset %d', [Chosen[K].ByteOffset]);
             TempPath := '';
@@ -374,7 +415,7 @@ begin
                 Target := TFileStream.Create(GrepWindowsPath(TempPath), fmCreate);
                 try
                   Source.Position := 0;
-                  WriteReplacementFile(Source, Target, Chosen, Bytes, Token);
+                  WriteReplacementFile(Source, Target, Chosen, Bytes, Token, Template);
                 finally
                   Target.Free;
                 end;
@@ -436,6 +477,7 @@ begin
       end;
     end;
   finally
+    Template.Free;
     Result.Cancelled := IsCancelled(Cancellation);
     if Assigned(FOnCompleted) then
       try

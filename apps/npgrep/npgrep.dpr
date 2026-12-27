@@ -273,6 +273,8 @@ begin
   StdOut('  --buffer-kib N           Read buffer in KiB (4..16384)');
   StdOut('  --include MASK           Filename or relative-path glob; repeatable');
   StdOut('  --exclude MASK           Filename or relative-path glob; repeatable');
+  StdOut('  --file-name-regex REGEX  Additional PCRE2 filter on the file basename');
+  StdOut('  --exclude-dir-regex RX   Prune matching relative directories (use /)');
   StdOut('  --hidden                 Include hidden/system entries');
   StdOut('  --max-count N            Maximum matches per file');
   StdOut('  --max-results N          Maximum total matches');
@@ -477,6 +479,8 @@ begin
     end
     else if not AfterDoubleDash and (Arg = '--include') then AddString(Request.Options.Includes, NextArg(I, Arg))
     else if not AfterDoubleDash and (Arg = '--exclude') then AddString(Request.Options.Excludes, NextArg(I, Arg))
+    else if not AfterDoubleDash and (Arg = '--file-name-regex') then Request.Options.FileNameRegex := NextArg(I, Arg)
+    else if not AfterDoubleDash and (Arg = '--exclude-dir-regex') then Request.Options.ExcludeDirectoryRegex := NextArg(I, Arg)
     else if not AfterDoubleDash and (Arg = '--max-count') then Request.Options.MaxMatchesPerFile := ReadNonnegative(NextArg(I, Arg), Arg)
     else if not AfterDoubleDash and (Arg = '--max-results') then Request.Options.MaxResultsTotal := ReadNonnegative(NextArg(I, Arg), Arg)
     else if not AfterDoubleDash and (Arg = '--file-size') then
@@ -527,7 +531,7 @@ begin
   Request.Options.AccessedTimeFilter := TGrepFileFilters.ParseTimeRange(AccessedFrom, AccessedTo);
   TGrepFileFilters.Validate(Request.Options);
   if StdinMode and TGrepFileFilters.Active(Request.Options) then
-    raise EArgumentException.Create('File size and time filters cannot be used with --stdin');
+    raise EArgumentException.Create('Filesystem filters cannot be used with --stdin');
   if Request.Query.RegexAllowInvalidUtf8 and not RegexMode then
     raise EArgumentException.Create('--regex-invalid-utf requires --regex');
   if CountOnly and FilesOnly then raise EArgumentException.Create('--count and --files-with-matches are mutually exclusive');

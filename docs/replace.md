@@ -23,7 +23,31 @@ end;
 
 `Matches` is a `TArray<TGrepMatch>` from the **same** `TGrepRequest.Query` passed to `ReplaceText`. `ReplaceBytes(Request, Matches, ReplacementBytes)` handles byte queries with a `TBytes` replacement. Both methods are synchronous and accept an external `IGrepCancellation` token. One call per replacer instance at a time; `Cancel` can be called from another thread.
 
-**Supported search modes:** `ReplaceText` supports `gmLiteralText`, `gmMultiText`, `gmFuzzyText`, and `gmRegexText`; `ReplaceBytes` supports `gmLiteralBytes`, `gmMultiBytes`, `gmMaskedHex`, and `gmFuzzyBytes`. Text is encoded as UTF-8, UTF-16LE, or UTF-16BE per `Query.Encoding`. With `geAuto`, each file's BOM decides; without a UTF-16 BOM, UTF-8 is used. Unchanged file regions are copied byte-for-byte; BOM and line endings are not rewritten. Replacement data may be empty (deletion). Regex replacement treats `$1`, `${name}`, and similar capture references as literal text. Regex match validation requires `pcre2-8.dll` beside the host EXE; see [regex setup](regex.md).
+**Supported search modes:** `ReplaceText` supports `gmLiteralText`, `gmMultiText`, `gmFuzzyText`, and `gmRegexText`; `ReplaceBytes` supports `gmLiteralBytes`, `gmMultiBytes`, `gmMaskedHex`, and `gmFuzzyBytes`. Text is encoded as UTF-8, UTF-16LE, or UTF-16BE per `Query.Encoding`. With `geAuto`, each file's BOM decides; without a UTF-16 BOM, UTF-8 is used. Unchanged file regions are copied byte-for-byte; BOM and line endings are not rewritten. Replacement data may be empty (deletion). The default replacement mode remains literal. Regex match validation requires `pcre2-8.dll` beside the host EXE; see [regex setup](regex.md).
+
+## Regex capture replacement
+
+Set `Replacer.ReplacementMode := grmRegexCaptures` before calling `ReplaceText` with a regex request. The default `grmLiteral` retains literal `$1` and `${name}` text. Capture mode is rejected for non-regex queries and `ReplaceBytes`.
+
+| Reference | Expansion |
+|---|---|
+| `$0`, `${0}` | complete match |
+| `$1`, `${1}`, `$12` | numbered capture; unbraced numbers consume all consecutive digits |
+| `${name}` | uniquely named capture |
+| `$$` | one literal dollar sign |
+
+Optional unmatched groups expand to empty text. Unknown groups, ambiguous duplicate names and malformed references are errors, detected before any source file is changed. Backslashes are literal; newline characters can be supplied directly in the replacement string. Capture expansion does not implement case conversion, counters or file-name variables.
+
+```pascal
+Request.Query.Mode := gmRegexText;
+Request.Query.Text := '(?<word>[a-z]+)-(\d+)';
+Replacer.ReplacementMode := grmRegexCaptures;
+Stats := Replacer.ReplaceText(Request, Matches, '$2:${word}');
+```
+
+Each file is reopened without write sharing and searched again before replacement. Expansion uses these freshly validated captures, rather than caller-supplied capture ranges. Captured bytes are copied directly from the original source, including captures in lookbehind or lookahead outside the complete match. Literal template text is UTF-8, consistent with the regex backend's encoding limits. Captures are streamed in bounded blocks; expansion does not buffer the whole output file. A zero-length match followed by a consuming match at the same position is supported; duplicate zero-length results and other overlapping ranges remain errors.
+
+Discovery filters are cleared for this stream-based validation: they selected the source files during search and must not prevent validation of an already opened file. Cancellation, source validation, backup creation and atomic file replacement apply to both replacement modes. Files committed before a later file fails remain changed, as with literal replacement.
 
 ## Events
 

@@ -41,6 +41,8 @@ type
     Roots: TArray<string>;
     Includes: TArray<string>;
     Excludes: TArray<string>;
+    FileNameRegex: string;
+    ExcludeDirectoryRegex: string;
     Recursive: Boolean;
     IncludeHidden: Boolean;
     MaxWorkers: Integer;

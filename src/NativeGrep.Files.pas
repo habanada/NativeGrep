@@ -3,7 +3,7 @@ unit NativeGrep.Files;
 interface
 
 uses
-  System.SysUtils, NativeGrep.Types;
+  System.SysUtils, NativeGrep.Types, NativeGrep.PathFilters;
 
 type
   TGrepFileEnumerator = class sealed
@@ -12,7 +12,7 @@ type
     class function GlobPathMatch(const Pattern, RelativePath: string): Boolean; static;
     class function Included(const FileName, RelativePath: string; const Options: TGrepOptions): Boolean; static;
   public
-    class procedure Execute(const Options: TGrepOptions; const IsCancelled: TFunc<Boolean>; const OnFile: TProc<string>; const OnError: TProc<string, string>); static;
+    class procedure Execute(const Options: TGrepOptions; const IsCancelled: TFunc<Boolean>; const OnFile: TProc<string>; const OnError: TProc<string, string>; PathFilters: TGrepPathFilters = nil); static;
   end;
 
 implementation
@@ -130,12 +130,13 @@ begin
     if Matches(S) then Exit(False);
 end;
 
-class procedure TGrepFileEnumerator.Execute(const Options: TGrepOptions; const IsCancelled: TFunc<Boolean>; const OnFile: TProc<string>; const OnError: TProc<string, string>);
+class procedure TGrepFileEnumerator.Execute(const Options: TGrepOptions; const IsCancelled: TFunc<Boolean>; const OnFile: TProc<string>; const OnError: TProc<string, string>; PathFilters: TGrepPathFilters);
 var
   Root: string;
   RootData: TWin32FileAttributeData;
   Attr: DWORD;
   Size: Int64;
+  OwnFilters: Boolean;
 
   function Accepted(const FileSize: Int64; const Created, Modified, Accessed: TFileTime): Boolean;
   begin
@@ -182,9 +183,10 @@ var
         if RelativeDir = '' then RelativePath := Name else RelativePath := RelativeDir + '\' + Name;
         if (ItemAttr and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
         begin
-          if Options.Recursive then Walk(FullPath, RelativePath, Depth + 1);
+          if Options.Recursive and not PathFilters.ExcludeDirectory(RelativePath) then
+            Walk(FullPath, RelativePath, Depth + 1);
         end
-        else if Included(Name, RelativePath, Options) then
+        else if Included(Name, RelativePath, Options) and PathFilters.AcceptFile(Name) then
         begin
           ItemSize := (Int64(Data.nFileSizeHigh) shl 32) + Int64(Data.nFileSizeLow);
           if Accepted(ItemSize, Data.ftCreationTime, Data.ftLastWriteTime, Data.ftLastAccessTime) then OnFile(FullPath);
@@ -199,22 +201,29 @@ var
 
 begin
   TGrepFileFilters.Validate(Options);
-  for Root in Options.Roots do
-  begin
-    if IsCancelled() then Break;
-    if not GetFileAttributesEx(PChar(GrepWindowsPath(Root)), GetFileExInfoStandard, @RootData) then
+  OwnFilters := PathFilters = nil;
+  if OwnFilters then PathFilters := TGrepPathFilters.Create(Options);
+  try
+    for Root in Options.Roots do
     begin
-      OnError(Root, SysErrorMessage(GetLastError));
-      Continue;
+      if IsCancelled() then Break;
+      if not GetFileAttributesEx(PChar(GrepWindowsPath(Root)), GetFileExInfoStandard, @RootData) then
+      begin
+        OnError(Root, SysErrorMessage(GetLastError));
+        Continue;
+      end;
+      Attr := RootData.dwFileAttributes;
+      if (Attr and FILE_ATTRIBUTE_REPARSE_POINT) <> 0 then Continue;
+      if (Attr and FILE_ATTRIBUTE_DIRECTORY) <> 0 then Walk(Root, '', 0)
+      else if Included(ExtractFileName(Root), ExtractFileName(Root), Options) and
+        PathFilters.AcceptFile(ExtractFileName(Root)) then
+      begin
+        Size := (Int64(RootData.nFileSizeHigh) shl 32) + Int64(RootData.nFileSizeLow);
+        if Accepted(Size, RootData.ftCreationTime, RootData.ftLastWriteTime, RootData.ftLastAccessTime) then OnFile(Root);
+      end;
     end;
-    Attr := RootData.dwFileAttributes;
-    if (Attr and FILE_ATTRIBUTE_REPARSE_POINT) <> 0 then Continue;
-    if (Attr and FILE_ATTRIBUTE_DIRECTORY) <> 0 then Walk(Root, '', 0)
-    else if Included(ExtractFileName(Root), ExtractFileName(Root), Options) then
-    begin
-      Size := (Int64(RootData.nFileSizeHigh) shl 32) + Int64(RootData.nFileSizeLow);
-      if Accepted(Size, RootData.ftCreationTime, RootData.ftLastWriteTime, RootData.ftLastAccessTime) then OnFile(Root);
-    end;
+  finally
+    if OwnFilters then PathFilters.Free;
   end;
 end;
 

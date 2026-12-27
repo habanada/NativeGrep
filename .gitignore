@@ -1,6 +1,7 @@
 # Selahattin Erkoc / Delphi build output
 
 # Central build output
+/.test/
 **/.*/
 /pe-sieve-master/
 

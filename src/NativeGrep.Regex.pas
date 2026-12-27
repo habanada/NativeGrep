@@ -18,6 +18,7 @@ type
   TPCREContextCreate = function(Context: Pointer): Pointer; cdecl;
   TPCREContextFree = procedure(Context: Pointer); cdecl;
   TPCRESetLimit = function(Context: Pointer; Limit: Cardinal): Integer; cdecl;
+  TPCRENameNumber = function(Code: Pointer; Name: PByte): Integer; cdecl;
 
   TGrepRegexPlan = class sealed
   private
@@ -39,11 +40,15 @@ type
     FContextFree: TPCREContextFree;
     FSetMatchLimit: TPCRESetLimit;
     FSetDepthLimit: TPCRESetLimit;
+    FNameNumber: TPCRENameNumber;
     procedure LoadBackend;
     function HasRequiredPrefix(const Data: TBytes; StartByte, Count: Integer): Boolean;
   public
     constructor Create(const Query: TGrepQuery);
     destructor Destroy; override;
+    function IsMatch(const Value: string; MatchLimit: Cardinal = 1000000; DepthLimit: Cardinal = 1000): Boolean;
+    function CaptureIndex(const Name: string): Integer;
+    function CaptureCount: Integer;
     procedure ScanStream(const SourceName: string; Stream: TStream; const Options: TGrepOptions;
       const IsCancelled: TFunc<Boolean>; const OnMatch: TProc<TGrepMatch>; var BytesRead: Int64;
       var ReadTicks, MatchTicks, PositionTicks, EnqueueTicks: Int64; var BufferAllocations: Integer; var Buffer: TBytes);
@@ -141,6 +146,7 @@ begin
   FContextFree := TPCREContextFree(Sym('pcre2_match_context_free_8'));
   FSetMatchLimit := TPCRESetLimit(Sym('pcre2_set_match_limit_8'));
   FSetDepthLimit := TPCRESetLimit(Sym('pcre2_set_depth_limit_8'));
+  FNameNumber := TPCRENameNumber(Sym('pcre2_substring_number_from_name_8'));
 end;
 
 constructor TGrepRegexPlan.Create(const Query: TGrepQuery);
@@ -182,6 +188,45 @@ begin
   if FCode <> nil then FCodeFree(FCode);
   if FLibrary <> 0 then FreeLibrary(FLibrary);
   inherited;
+end;
+
+function TGrepRegexPlan.CaptureCount: Integer;
+begin
+  Result := Integer(FVectorCount(FMatchData)) - 1;
+end;
+
+function TGrepRegexPlan.CaptureIndex(const Name: string): Integer;
+var
+  Utf8: TBytes;
+begin
+  if (Name = '') or (Pos(#0, Name) > 0) then
+    raise EArgumentException.Create('Invalid capture name');
+  Utf8 := TEncoding.UTF8.GetBytes(Name + #0);
+  Result := FNameNumber(FCode, @Utf8[0]);
+  if Result < 0 then
+    raise EArgumentException.Create('Unknown or ambiguous capture name: ' + Name);
+end;
+
+function TGrepRegexPlan.IsMatch(const Value: string; MatchLimit, DepthLimit: Cardinal): Boolean;
+var
+  Utf8: TBytes;
+  Code: Integer;
+  Empty: Byte;
+  Data: PByte;
+begin
+  if MatchLimit = 0 then MatchLimit := 1000000;
+  if DepthLimit = 0 then DepthLimit := 1000;
+  if (FSetMatchLimit(FMatchContext, MatchLimit) <> 0) or
+    (FSetDepthLimit(FMatchContext, DepthLimit) <> 0) then
+    raise EInvalidOpException.Create('Cannot set PCRE2 limits');
+  Utf8 := TEncoding.UTF8.GetBytes(Value);
+  Empty := 0;
+  Data := @Empty;
+  if Length(Utf8) > 0 then Data := @Utf8[0];
+  Code := FMatch(FCode, Data, Length(Utf8), 0, 0, FMatchData, FMatchContext);
+  if Code = PcreNoMatch then Exit(False);
+  if Code < 0 then raise EInvalidOpException.CreateFmt('PCRE2 name filter failed: code=%d', [Code]);
+  Result := True;
 end;
 
 function TGrepRegexPlan.HasRequiredPrefix(const Data: TBytes; StartByte, Count: Integer): Boolean;

@@ -8,15 +8,21 @@ NimbusForms is still in preview. A public preview release is planned for a later
 
 The fixed workbench controls are stored in `NativeGrep.GUI.Main.dfm`, including all main tabs, search inputs, file filters, split panes, viewers, output actions, and options. They can be edited in the Delphi form designer. Runtime initialization connects result providers, loads theme presets and saved settings, and creates context menus. Application panels use `TThemedPanel` so their backgrounds follow the same NimbusForms palette as the buttons.
 
-- Compact Visual-Studio-inspired workbench with NimbusForms `Run Search`, `File filters` and `Options` tabs.
+- Compact Visual-Studio-inspired workbench with NimbusForms `Run Search`, `File filters`, `Search presets` and `Options` tabs.
+- Named search presets save and restore search/replacement options and filters, with optional folder inclusion. See [search presets](../../docs/search-presets.md).
+- The replacement row offers explicit capture expansion (`$0`, `$1`, `${name}`, `$$`); its default remains literal. Invalid templates are reported before confirmation. See [regex capture replacement](../../docs/replace.md#regex-capture-replacement).
 - File size comparisons (smaller, larger, inclusive limits, exact size and between), independent creation/modification/access time ranges, a NimbusForms date/time calendar, relative time templates and exclude masks. Filters can be disabled together, cleared, and saved with search settings. See [file filters](../../docs/file-filters.md) for units, boundary rules and examples.
 - Compact NimbusForms search textboxes, primary Search button, file masks, regex/case toggles, and recursive checkbox.
 - Nested themed split containers: results and a read-only NimbusForms CodeEditor above, diagnostic output below.
 - VirtualList in compact mode, virtual result rows, expandable offset/capture metadata, and selection navigation into the CodeEditor, with syntax highlighting, line numbers, search-range highlights, and bookmarked result lines.
 - Results can be grouped by file (default), grouped by folder, or shown in arrival order without grouping. Headers count visible matches. The grouping preference is saved.
-- The result filter searches paths, cached match-line excerpts, line/column positions and decimal or hexadecimal byte offsets using a case-insensitive literal substring. Ctrl+F focuses the filter; Escape clears it when focused. Filtering also works while results arrive, and shows visible/total counts. A new search clears the result filter.
+- Click a group header to collapse or expand it, or use `Collapse all` and `Expand all`. Stable file/folder keys retain expansion state while results arrive or the result filter changes. Starting a new search resets groups to expanded. Arrow keys navigate headers and rows; Left/Right collapse or expand, and Enter/Space toggle a focused header.
+- The result filter searches paths, cached match-line excerpts, line/column positions and decimal or hexadecimal byte offsets using a case-insensitive literal substring. Ctrl+F focuses the filter; Escape clears it when focused. Filtering also works while results arrive and updates the file/match summary. A new search clears the result filter.
 - The `MATCH TEXT` column shows a bounded excerpt of the line containing the start of the match, captured on the search thread. Excerpts are limited to 512 characters around the hit; filtering does not search omitted text or reread files. Binary matches and unreadable previews retain searchable paths and positions.
-- Selection, previews and file actions follow the source match when grouping or filtering changes the row order. `Replace visible` replaces only visible matches; `Replace selected` uses selected visible rows. Both retain the existing source-change checks and confirmation dialog.
+- Selection, previews and file actions follow the source match when grouping or filtering changes the row order. Collapsing a group removes its rows from selection. `Replace visible` replaces matches passing the result filter in expanded groups; `Replace selected` uses selected visible rows. Both retain the existing source-change checks and confirmation dialog. The result counter includes filtering and collapsed groups when counting visible matches.
+- The result summary separates total matching files/matches, shown files/matches and selected files/matches. Files are counted once across their matches. A focused file-group header counts as one selected file without selecting its collapsed match rows for replacement. The summary hint shows counts after result filtering, independently of collapsing.
+- Right-click a file-group header to open its file, preview it, copy its name/path or show properties, including when the group is collapsed. Folder-group headers provide folder opening, copying and properties. Popup actions retain the invoked file/folder context while result rows are updated.
+- `Copy all result files`, `Copy filtered result files` and `Copy selected files` each offer full paths or file names only, one entry per distinct file in sorted path order. All/filtered exports include collapsed groups; selected export also accepts a focused file header. Equal basenames from different folders remain separate entries. Copying a file list works without selecting an individual match.
 - Diagnostics use `TThemedLogViewer` from `NimbusForms.Controls.LogViewer`, built on `NimbusForms.Rendering.LogViewer`. Severity-aware messages, a 10,000-line cap, and a Clear action.
 - Chrome and pane headers recolor when the NimbusForms theme changes. Theme presets and search settings persist in `%APPDATA%\NativeGrep\GUI.ini`.
 - F5 or Ctrl+Enter starts a search; Esc requests cancellation. Enter in the search box starts a search.
@@ -30,7 +36,7 @@ The project is `apps/NativeGrep.GUI/NativeGrep.GUI.dproj`. Build Win64 with Delp
 
 ## Runtime DLLs
 
-Regex search and regex-based replacement require Win64 `pcre2-8.dll` (PCRE2 10.x with Unicode support) beside `NativeGrep.GUI.exe`. The same DLL is needed by the CLI beside `npgrep.exe`. Literal search works without it: turn off Regex in the search header.
+Regex search, regex-based replacement and nonempty file/directory regex filters require Win64 `pcre2-8.dll` (PCRE2 10.x with Unicode support) beside `NativeGrep.GUI.exe`. The same DLL is needed by the CLI beside `npgrep.exe`. Literal search works without it when content Regex is off and both path regex filters are empty or disabled.
 
 Debug and Release are separate directories. A DLL in `bin/Win64/Debug` is not available to the EXE in `bin/Win64/Release`; copy it beside each EXE you run. The Delphi build does not deploy it automatically. See the [regex guide](../../docs/regex.md).
 

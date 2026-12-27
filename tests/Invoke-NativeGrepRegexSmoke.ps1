@@ -32,6 +32,22 @@ try {
     $positions = @($events | ForEach-Object { $_ | ConvertFrom-Json })
     if ($positions[0].offset -ne 0 -or $positions[1].offset -ne 6 -or $positions[2].offset -ne 12) { throw 'Tolerant regex byte offsets are incorrect' }
     if ($positions[0].line -ne 0) { throw 'Malformed UTF-8 file must not expose uncertain text columns' }
+    $build = Join-Path $dir 'build'
+    $src = Join-Path $dir 'src'
+    [IO.Directory]::CreateDirectory($build) | Out-Null
+    [IO.Directory]::CreateDirectory($src) | Out-Null
+    [IO.File]::WriteAllText((Join-Path $build 'generated.PAS'), 'TODO', $utf8)
+    [IO.File]::WriteAllText((Join-Path $src 'main.PAS'), 'TODO', $utf8)
+    [IO.File]::WriteAllText((Join-Path $src 'notes.txt'), 'TODO', $utf8)
+    $events = @(& $exePath TODO $dir -r --file-name-regex '\.pas$' --exclude-dir-regex '(^|/)build(/|$)' --jsonl)
+    if ($LASTEXITCODE -ne 0 -or $events.Count -ne 1) { throw 'Name regex or directory pruning failed' }
+    if (($events[0] | ConvertFrom-Json).path -ne (Join-Path $src 'main.PAS')) { throw 'Name regex selected the wrong file' }
+    $events = @(& $exePath TODO $dir -r --file-name-regex '\.pas$' --include '*.txt' --jsonl)
+    if ($LASTEXITCODE -ne 1 -or $events.Count -ne 0) { throw 'Name regex must intersect include masks' }
+    $null = & $exePath TODO $dir --file-name-regex '[' 2>&1
+    if ($LASTEXITCODE -ne 2) { throw 'Invalid file name regex must exit with code 2' }
+    $null = & $exePath TODO $dir --exclude-dir-regex '[' 2>&1
+    if ($LASTEXITCODE -ne 2) { throw 'Invalid directory regex must exit with code 2' }
     Write-Host 'NativeGrep regex smoke tests: PASS'
 }
 finally {

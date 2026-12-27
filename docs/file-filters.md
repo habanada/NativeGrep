@@ -61,6 +61,20 @@ npgrep TODO C:\Projects -r --created-from today --max-file-size 5MiB
 
 Time filters use Windows filesystem metadata, rather than dates found in the file contents. Last access timestamps depend on the filesystem and Windows update policy; they can be delayed or disabled. Metadata is sampled during discovery, and a file may change before it is scanned. Filters select files for a search; replacement still uses the existing result and file-change checks.
 
+## File name and directory regular expressions
+
+`--file-name-regex REGEX` adds a PCRE2 filter on the file basename, including its extension. It intersects with include/exclude masks and size/time filters; it does not replace them. Patterns match substrings unless anchored. For example, `\.(pas|dpr)$` accepts Pascal source names.
+
+`--exclude-dir-regex REGEX` checks each relative directory path before descending into it. Paths use `/` separators, with no leading or trailing slash. A match prunes the whole subtree. For example, `(^|/)(build|vendor|\.git)(/|$)` excludes those directory names at any depth. Explicit search roots are always retained; the exclusion applies to their descendants.
+
+Both filters are case insensitive by default, independently of content search case settings. Use PCRE2 inline options such as `(?-i)` for case-sensitive matching. The existing regex match/depth limits also bound these filters. An invalid pattern is reported before workers start. These filters require `pcre2-8.dll` beside the host executable, even when the content search is literal. No DLL is loaded for empty path patterns. Filesystem regex filters are rejected for streams and stdin.
+
+```powershell
+npgrep TODO C:\Projects -r --file-name-regex '\.(pas|dpr)$' --exclude-dir-regex '(^|/)(build|vendor)(/|$)'
+```
+
+The library fields are `TGrepOptions.FileNameRegex` and `ExcludeDirectoryRegex`. The GUI exposes both on the **File filters** tab.
+
 ## GUI
 
 The **File filters** tab provides a size comparison selector, size value fields, separate From/To fields for all three file times, and exclude masks. The second size field is used for **Between (inclusive)**. A blank time field leaves that bound unrestricted.

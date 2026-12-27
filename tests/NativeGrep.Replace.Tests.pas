@@ -431,6 +431,126 @@ begin
   end;
 end;
 
+procedure TestCaptureReplacement(const Dir: string);
+var
+  Path: string;
+  Data: TBytes;
+  Request: TGrepRequest;
+  Matches: TArray<TGrepMatch>;
+  Replacer: TGrepReplacer;
+  Invalid: string;
+  Rejected: Boolean;
+  CancelToken: TGrepCancellationToken;
+  Cancellation: IGrepCancellation;
+  Stats: TGrepReplaceStatistics;
+
+  procedure RunCase(const Name, Text, Pattern, Replacement, Expected: string;
+    Mode: TGrepReplacementMode = grmRegexCaptures);
+  var
+    Stats: TGrepReplaceStatistics;
+  begin
+    Path := TPath.Combine(Dir, 'capture-' + Name + '.txt');
+    SaveUtf8(Path, Text);
+    Request := RequestFor(Path, Pattern);
+    Request.Query.Mode := gmRegexText;
+    Replacer.ReplacementMode := Mode;
+    Stats := Replacer.ReplaceText(Request, SearchMatches(Request), Replacement);
+    Require(LoadUtf8(Path) = Expected, 'capture output ' + Name);
+    RequireCount(Stats.Errors, 0, 'capture no errors ' + Name);
+    RequireCount(Stats.BackupsCreated, 1, 'capture backup ' + Name);
+    Require(LoadUtf8(Path + '.bak') = Text, 'capture backup contents ' + Name);
+  end;
+
+begin
+  if not FileExists(ExtractFilePath(ParamStr(0)) + 'pcre2-8.dll') then
+  begin
+    Writeln('Capture replacement tests: SKIPPED (PCRE2 DLL missing)');
+    Exit;
+  end;
+  Replacer := TGrepReplacer.Create;
+  try
+    RunCase('named', 'foo12 bar7', '(?<word>[a-z]+)(?<digits>\d+)', '${digits}-$1-$$-$0',
+      '12-foo-$-foo12 7-bar-$-bar7');
+    RunCase('numeric', 'ab', '(a)(b)', '${2}${1}', 'ba');
+    RunCase('optional', 'b ab', '(a)?b', '$1X', 'X aX');
+    RunCase('empty', 'bb', '(?=b)', '${0}X', 'XbXb');
+    RunCase('empty-and-consuming', 'a', 'a*?', 'X', 'XXX');
+    RunCase('lookbehind', 'ab', '(?<=(a))b', '$1$0', 'aab');
+    RunCase('lookahead', 'ab', 'a(?=(b))', '$1', 'bb');
+    RunCase('unicode', 'Gr' + #$00FC + #$00DF + 'e 12', '(?<word>\p{L}+) (\d+)', '$2 ${word}',
+      '12 Gr' + #$00FC + #$00DF + 'e');
+    RunCase('multiline', 'a' + #13#10 + 'b', '(a)\r\n(b)', '$2' + #13#10 + '$1', 'b' + #13#10 + 'a');
+    RunCase('bom', #$FEFF + 'a1', '(a)(1)', '$2$1', #$FEFF + '1a');
+    RunCase('chunks', StringOfChar('a', 100000), '(a+)', '$1$1', StringOfChar('a', 200000));
+    RunCase('literal', 'a', '(a)', '$1', '$1', grmLiteral);
+    RunCase('delete', 'a', '(a)', '', '');
+
+    Path := TPath.Combine(Dir, 'capture-validated.txt');
+    SaveUtf8(Path, 'A1');
+    Request := RequestFor(Path, '(A)(1)');
+    Request.Query.Mode := gmRegexText;
+    Matches := SearchMatches(Request);
+    Matches[0].Captures[0].ByteOffset := 1000000;
+    Request.Options.MaxFileSize := 100;
+    Request.Options.FileNameRegex := '\.txt$';
+    Replacer.ReplacementMode := grmRegexCaptures;
+    Replacer.ReplaceText(Request, Matches, '$2$1');
+    Require(LoadUtf8(Path) = '1A', 'capture data is freshly validated and discovery filters are cleared');
+
+    Path := TPath.Combine(Dir, 'capture-invalid.txt');
+    for Invalid in TArray<string>.Create('$99', '${unknown}', '$', '${', '$abc', '${1oops}', '${}') do
+    begin
+      SaveUtf8(Path, 'a');
+      Request := RequestFor(Path, '(a)');
+      Request.Query.Mode := gmRegexText;
+      Matches := SearchMatches(Request);
+      Rejected := False;
+      try
+        Replacer.ReplaceText(Request, Matches, Invalid);
+      except
+        on E: EArgumentException do Rejected := True;
+      end;
+      Require(Rejected, 'capture invalid template rejected: ' + Invalid);
+      Require(LoadUtf8(Path) = 'a', 'invalid template leaves source intact');
+      Require(not FileExists(Path + '.bak'), 'invalid template creates no backup');
+    end;
+    Request := RequestFor(Path, '(?J)(?<same>a)|(?<same>b)');
+    Request.Query.Mode := gmRegexText;
+    Rejected := False;
+    try
+      Replacer.ReplaceText(Request, SearchMatches(Request), '${same}');
+    except
+      on E: EArgumentException do Rejected := True;
+    end;
+    Require(Rejected, 'ambiguous duplicate capture names are rejected');
+    Require(not FileExists(Path + '.bak'), 'ambiguous name creates no backup');
+    Path := TPath.Combine(Dir, 'capture-cancelled.txt');
+    SaveUtf8(Path, 'a');
+    Request := RequestFor(Path, '(a)');
+    Request.Query.Mode := gmRegexText;
+    Matches := SearchMatches(Request);
+    CancelToken := TGrepCancellationToken.Create;
+    Cancellation := CancelToken;
+    CancelToken.Cancel;
+    Stats := Replacer.ReplaceText(Request, Matches, '$1X', Cancellation);
+    Require(Stats.Cancelled, 'capture replacement honors cancellation');
+    Require(LoadUtf8(Path) = 'a', 'cancelled capture replacement leaves source intact');
+    Require(not FileExists(Path + '.bak'), 'cancelled capture replacement creates no backup');
+    Path := TPath.Combine(Dir, 'capture-invalid-utf8.txt');
+    TFile.WriteAllBytes(Path, TBytes.Create($FF, Ord('a'), Ord('1')));
+    Request := RequestFor(Path, '(a)(1)');
+    Request.Query.Mode := gmRegexText;
+    Request.Query.RegexAllowInvalidUtf8 := True;
+    Replacer.ReplaceText(Request, SearchMatches(Request), '$2$1');
+    Data := TFile.ReadAllBytes(Path);
+    RequireCount(Length(Data), 3, 'tolerant capture output length');
+    Require(Data[0] = $FF, 'capture replacement preserves unrelated invalid bytes');
+    Require((Data[1] = Ord('1')) and (Data[2] = Ord('a')), 'tolerant capture expansion uses original offsets');
+  finally
+    Replacer.Free;
+  end;
+end;
+
 procedure RunReplaceTests(const Dir: string);
 begin
   TestBackups(Dir);
@@ -440,6 +560,7 @@ begin
   TestProgressCancel(Dir);
   TestErrorContinue(Dir);
   TestRegexReplacement(Dir);
+  TestCaptureReplacement(Dir);
 end;
 
 end.

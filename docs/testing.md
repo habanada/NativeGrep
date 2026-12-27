@@ -1,5 +1,8 @@
 # NativeGrep - Building and testing
 
+See [mixed file tests](mixed-testing.md) for a persistent 25,000-file corpus,
+deterministic oracle cases, DUnitX integration, and replacement copy checks.
+
 ## Public contract
 
 - `NativeGrep.Types`: search modes, options, byte-offset results, statistics, cancellation, and sink interface.

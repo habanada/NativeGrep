@@ -18,7 +18,7 @@ implementation
 uses
   System.SyncObjs, System.Generics.Collections,
   Winapi.Windows, NativeGrep.Matcher,
-  NativeGrep.Queue, NativeGrep.Files, NativeGrep.Scanner, NativeGrep.Timing, NativeGrep.Sort, NativeGrep.Filters;
+  NativeGrep.Queue, NativeGrep.Files, NativeGrep.Scanner, NativeGrep.Timing, NativeGrep.Sort, NativeGrep.Filters, NativeGrep.PathFilters;
 
 type
   TGrepEventKind = (geMatch, geError);
@@ -33,6 +33,7 @@ type
   TGrepContext = class
   private
     FRequest: TGrepRequest;
+    FPathFilters: TGrepPathFilters;
     FExternalCancellation: IGrepCancellation;
     FCancelCheck: TFunc<Boolean>;
     FWorkQueue: TBoundedQueue<string>;
@@ -115,6 +116,7 @@ begin
   if FRequest.Options.RegexMaxBytes = 0 then FRequest.Options.RegexMaxBytes := 64 * 1024 * 1024;
   if FRequest.Options.RegexMatchLimit = 0 then FRequest.Options.RegexMatchLimit := 1000000;
   if FRequest.Options.RegexDepthLimit = 0 then FRequest.Options.RegexDepthLimit := 1000;
+  FPathFilters := TGrepPathFilters.Create(FRequest.Options);
   if (FRequest.Options.MaxMatchesPerFile < 0) or (FRequest.Options.MaxResultsTotal < 0) or (FRequest.Options.MaxFileSize < 0) then
     raise EArgumentOutOfRangeException.Create('Result and file size limits must not be negative');
   Matcher := TGrepMatcher.Create(FRequest.Query);
@@ -136,6 +138,7 @@ end;
 
 destructor TGrepContext.Destroy;
 begin
+  FPathFilters.Free;
   FResultQueue.Free;
   FWorkQueue.Free;
   inherited;
@@ -185,7 +188,7 @@ begin
         procedure(Path, ErrorText: string)
         begin
           SendError(Path, ErrorText);
-        end);
+        end, FPathFilters);
     except
       on E: Exception do
       begin
@@ -424,7 +427,7 @@ var
 begin
   if Stream = nil then raise EArgumentNilException.Create('Stream');
   if TGrepFileFilters.Active(FRequest.Options) then
-    raise EArgumentException.Create('File metadata filters require filesystem sources; they cannot be used with streams or bytes');
+    raise EArgumentException.Create('File filters require filesystem sources; they cannot be used with streams or bytes');
   if Sink = nil then raise EArgumentNilException.Create('Sink');
   Result := Default(TGrepStatistics);
   Result.FilesEnumerated := 1;

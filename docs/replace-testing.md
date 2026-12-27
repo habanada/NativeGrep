@@ -32,7 +32,7 @@ The existing tests in `NativeGrep.Replace.Tests.pas` remain, covering `.bak` thr
 2. **Power loss, process termination, or disk failure during `CopyFile`/`ReplaceFileW`:** these require an isolated VM with controlled fault injection.
 3. **NTFS ACLs, alternate data streams, hardlinks, read-only/hidden/system attributes, locked files, and network drives:** verify separately on target filesystems. Byte-identical file content does not guarantee identical metadata.
 4. **Cancellation during a multi-second copy operation:** tests check cancellation before commit and between file commits, but not every possible interleaving within I/O syscalls.
-5. **Unicode and regex edge cases:** regex capture references such as `$1` are treated as literal replacement text. A zero-length regex test exists in the current test module; Unicode fuzzing across all PCRE2 options is not covered.
+5. **Unicode and regex edge cases:** the default mode treats `$1` literally; explicit capture mode has tests for numbered/named references, optional and zero-length matches, lookaround captures, multiline text and Unicode. Unicode fuzzing across all PCRE2 options is not covered.
 6. **Concurrent external writes and GUI interaction:** switching viewer/file handles, multi-selection, a cancel dialog, a second concurrent replace start, and closing the GUI during the worker, as a separate UI test.
 7. **Very large files and bulk searches:** a load test well beyond 4 MiB with many thousands of matches; log free disk space and peak RAM.
 
